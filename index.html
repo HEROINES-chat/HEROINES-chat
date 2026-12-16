@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>推しとなり（非公式）</title>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef0ff;--card:#fff;--ink:#242047;--me:#ffd3e8;--go:#4b3fd6}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17142e;--card:#25214a;--ink:#f2f0ff;--me:#6b2b55;--go:#8f84ff}}
+body{margin:0 auto;max-width:30rem;padding:1rem;background:var(--bg);color:var(--ink);font:500 16px/1.6 "Zen Maru Gothic",sans-serif}
+h1{font-size:2.2rem;margin:.5rem 0;border-bottom:.4rem solid #ff5fa8;display:inline-block}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;margin:.3rem 0;padding:.7rem;border-radius:.8rem;border:1px solid var(--go);background:var(--card);color:var(--ink)}
+button{background:var(--go);color:#fff;font-weight:900}
+button:disabled{opacity:.5}
+.row{display:flex;gap:.5rem}
+#log{height:50vh;overflow-y:auto;display:flex;flex-direction:column;gap:.4rem}
+#log p{margin:0;padding:.5rem .8rem;border-radius:1rem;background:var(--card);align-self:flex-start;max-width:80%;overflow-wrap:anywhere}
+#log p.me{background:var(--me);align-self:flex-end}
+[hidden]{display:none!important}
+</style></head><body>
+<h1>推しとなり</h1>
+<p>HEROINESファン同士の1対1チャット（非公式のファンサイトです）</p>
+
+<section id="start">
+<input id="name" maxlength="12" placeholder="ニックネーム">
+<input id="oshi" maxlength="20" placeholder="推し（グループ・メンバー）">
+<select id="age"><option value="">年齢を選ぶ</option><option value="1">18歳以上</option><option value="0">18歳未満</option></select>
+<p>本名・学校・住所・最寄り駅は書かないでね。嫌なことがあったら通報してください。通報すると直近の会話が管理人に送られます。</p>
+<button id="go">相手をさがす</button>
+</section>
+
+<section id="chat" hidden>
+<p id="status" aria-live="polite"></p>
+<div id="log"></div>
+<form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
+<button id="swap">XのIDを交換する</button>
+<div class="row"><button id="next">終了</button><button id="report">通報・ブロック</button></div>
+</section>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// ↓ Firebaseの設定をここに貼り替える
+const firebaseConfig = {
+  apiKey: "ここに貼る",
+  authDomain: "ここに貼る",
+  databaseURL: "ここに貼る",
+  projectId: "ここに貼る",
+  appId: "ここに貼る"
+};
+const $ = id => document.getElementById(id);
+let db, me, room, ref, other, profile, timer;
+const blocked = () => { try { return JSON.parse(localStorage.blocked || "[]"); } catch { return []; } };
+
+$("go").onclick = async () => {
+  if (!$("name").value.trim() || !$("age").value) return alert("ニックネームと年齢を入れてね");
+  if (firebaseConfig.apiKey === "ここに貼る") return alert("Firebaseの設定がまだです");
+  if (!db) {
+    firebase.initializeApp(firebaseConfig);
+    me = (await firebase.auth().signInAnonymously()).user.uid;
+    db = firebase.database();
+  }
+  profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim(), adult: $("age").value === "1" };
+  $("start").hidden = true; $("chat").hidden = false;
+  find();
+};
+
+async function find() {
+  leave();
+  $("log").textContent = ""; $("status").textContent = "相手をさがしています…";
+  $("swap").disabled = true; $("swap").textContent = "XのIDを交換する";
+  const mine = db.ref("rooms").push().key;
+  await db.ref(`rooms/${mine}/host`).set(me);
+  const wait = db.ref("waiting");
+  let found;
+  const result = await wait.transaction(w => {
+    found = null;
+    if (!w || w.uid === me) return { uid: me, room: mine };
+    if (blocked().includes(w.uid)) return;
+    found = w; return null;
+  }, undefined, false);
+  if (!result.committed) { timer = setTimeout(find, 3000); return; }
+  room = found ? found.room : mine;
+  ref = db.ref("rooms/" + room);
+  if (found) await ref.child("guest").set(me);
+  else wait.onDisconnect().remove();
+  await ref.child("p/" + me).set(profile);
+  ref.child("end").onDisconnect().set(true);
+  listen();
+}
+
+function listen() {
+  ref.child("p").on("value", s => {
+    const all = s.val() || {};
+    other = Object.keys(all).find(k => k !== me);
+    if (!other) return;
+    db.ref("waiting").onDisconnect().cancel();
+    if (blocked().includes(other)) return find();
+    const o = all[other];
+    $("status").textContent = `${o.name}さん（推し：${o.oshi || "ひみつ"}）とつながりました`;
+    if (profile.adult && o.adult) $("swap").disabled = false;
+    else $("swap").textContent = "ID交換は18歳以上同士のみ";
+  });
+  ref.child("msgs").on("child_added", s => add(s.val().t, s.val().u === me));
+  ref.child("ok").on("value", async s => {
+    const ok = s.val() || {};
+    if (!ok[me] || !other || !ok[other]) return;
+    const id = (await db.ref(`ids/${room}/${other}`).get()).val();
+    add("相手のX：@" + id, false); $("swap").textContent = "交換できました";
+  });
+  ref.child("end").on("value", s => {
+    if (s.val()) { $("status").textContent = "相手が退室しました"; $("swap").disabled = true; }
+  });
+}
+
+function add(text, mine) {
+  const p = document.createElement("p");
+  p.textContent = text; if (mine) p.className = "me";
+  $("log").append(p); $("log").scrollTop = 1e9;
+}
+
+function leave() {
+  clearTimeout(timer);
+  if (!ref) return;
+  ["p", "msgs", "ok", "end"].forEach(k => ref.child(k).off());
+  ref.child("end").set(true);
+  ref = other = null;
+}
+
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const t = $("text").value.trim();
+  if (!t || !other) return;
+  ref.child("msgs").push({ u: me, t }); $("text").value = "";
+};
+
+$("swap").onclick = async () => {
+  const id = (prompt("あなたのXのID（@なし）\n相手も同意すると表示されます") || "").trim().replace(/^@/, "");
+  if (!/^\w{1,15}$/.test(id)) return;
+  await db.ref(`ids/${room}/${me}`).set(id);
+  await ref.child("ok/" + me).set(true);
+  $("swap").disabled = true; $("swap").textContent = "相手の同意を待っています";
+};
+
+$("next").onclick = async () => {
+  if (ref) await db.ref("waiting").transaction(w => w && w.uid === me ? null : w);
+  leave(); $("chat").hidden = true; $("start").hidden = false;
+};
+
+$("report").onclick = async () => {
+  if (!other || !confirm("通報してブロックしますか？")) return;
+  const log = [...$("log").children].slice(-20).map(p => (p.className ? "自分: " : "相手: ") + p.textContent).join("\n");
+  await db.ref("reports").push({ by: me, target: other, room, log });
+  localStorage.blocked = JSON.stringify([...blocked(), other]);
+  $("next").onclick();
+};
+</script>
+</body></html>
