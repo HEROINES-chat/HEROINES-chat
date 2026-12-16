@@ -40,6 +40,9 @@ button:disabled{opacity:.5}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
+const showError = e => alert("エラー：" + (e && (e.code || e.message) || e));
+window.onerror = m => showError(m);
+window.onunhandledrejection = e => showError(e.reason);
 // ↓ Firebaseの設定をここに貼り替える
 const firebaseConfig = {
   apiKey: "AIzaSyDnEg__OVrF5vjP7DisA3om4Kfp7bYCmsU",
@@ -48,14 +51,7 @@ const firebaseConfig = {
   projectId: "heroines-chat-78eae",
   storageBucket: "heroines-chat-78eae.firebasestorage.app",
   messagingSenderId: "1026849890528",
-  appId: "1:1026849890528:web:7734c021abeacaf7743085",
-  measurementId: "G-54PRT6VF8Y"
-};
-  apiKey: "ここに貼る",
-  authDomain: "ここに貼る",
-  databaseURL: "ここに貼る",
-  projectId: "ここに貼る",
-  appId: "ここに貼る"
+  appId: "1:1026849890528:web:7734c021abeacaf7743085"
 };
 const $ = id => document.getElementById(id);
 let db, me, room, ref, other, profile, timer;
@@ -63,9 +59,8 @@ const blocked = () => { try { return JSON.parse(localStorage.blocked || "[]"); }
 
 $("go").onclick = async () => {
   if (!$("name").value.trim() || !$("age").value) return alert("ニックネームと年齢を入れてね");
-  if (firebaseConfig.apiKey === "ここに貼る") return alert("Firebaseの設定がまだです");
   if (!db) {
-    firebase.initializeApp(firebaseConfig);
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     me = (await firebase.auth().signInAnonymously()).user.uid;
     db = firebase.database();
   }
