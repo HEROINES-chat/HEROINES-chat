@@ -20,7 +20,7 @@ button:disabled{opacity:.5}
 <h1>HEROINES chat</h1>
 <p>HEROINESファン同士の1対1チャット（非公式のファンサイトです）</p>
 
-<p id="count">今の人数：確認中…</p>
+<p id="count">今の人数：「相手をさがす」を押すと表示</p>
 
 <section id="start">
 <input id="name" maxlength="12" placeholder="ニックネーム">
@@ -68,26 +68,42 @@ $("go").onclick = async () => {
   myId = $("xid").value.trim().replace(/^@/, "");
   if (myId && !/^\w{1,15}$/.test(myId)) return alert("XのIDは半角英数字と_で15文字までです");
   try { localStorage.xid = myId; } catch {}
-  try { await ready; } catch (e) { return showError(e); }
+  $("go").disabled = true;
+  try { await connect(); db.goOnline(); } catch (e) { return showError(e); } finally { $("go").disabled = false; }
   profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim(), adult: false };
   $("start").hidden = true; $("chat").hidden = false;
+  touch();
+  setTimeout(() => {
+    if (!connected && !$("chat").hidden) $("status").textContent = "混み合っています。少し待ってからもう一度試してね";
+  }, 8000);
   find();
 };
 
-const ready = (async () => {
+let ready, connected = false, idleTimer;
+const connect = () => ready || (ready = (async () => {
   if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
   me = (await firebase.auth().signInAnonymously()).user.uid;
   db = firebase.database();
   db.ref(".info/connected").on("value", s => {
-    if (!s.val()) return;
+    connected = !!s.val();
+    if (!connected) return;
     const mine = db.ref("online/" + me);
     mine.onDisconnect().remove().then(() => mine.set(true)).catch(() => {});
   });
   db.ref("online").on("value",
     s => $("count").textContent = `今の人数：${s.numChildren()}人`,
     () => $("count").textContent = "今の人数：ルールの更新が必要です");
-})();
-ready.catch(showError);
+})().catch(e => { ready = null; throw e; }));
+
+function touch() {
+  clearTimeout(idleTimer);
+  if ($("chat").hidden) return;
+  idleTimer = setTimeout(async () => {
+    await $("next").onclick();
+    $("count").textContent = "3分操作がなかったので切断しました";
+  }, 180000);
+}
+["pointerdown", "keydown", "input"].forEach(n => document.addEventListener(n, touch));
 
 $("skip").onclick = async () => {
   $("skip").disabled = true;
@@ -136,7 +152,7 @@ function listen() {
     if (!myId) $("swap").textContent = "XのID未登録（最初の画面で登録）";
     else $("swap").disabled = false;
   });
-  ref.child("msgs").on("child_added", s => add(s.val().t, s.val().u === me));
+  ref.child("msgs").on("child_added", s => (touch(), add(s.val().t, s.val().u === me)));
   ref.child("ok").on("value", async s => {
     const ok = s.val() || {};
     if (!ok[me] || !other || !ok[other]) return;
@@ -195,8 +211,10 @@ $("text").oninput = () => setTyping(!!$("text").value);
 $("text").onblur = () => setTyping(false);
 
 $("next").onclick = async () => {
-  if (ref) await db.ref("waiting").transaction(w => !w || w.uid === me ? null : undefined);
+  if (ref && connected) await db.ref("waiting").transaction(w => !w || w.uid === me ? null : undefined);
   leave(); $("chat").hidden = true; $("start").hidden = false;
+  clearTimeout(idleTimer); db.goOffline();
+  $("count").textContent = "今の人数：「相手をさがす」を押すと表示";
 };
 
 $("report").onclick = async () => {
