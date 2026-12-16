@@ -91,7 +91,7 @@ ready.catch(showError);
 $("skip").onclick = async () => {
   $("skip").disabled = true;
   try {
-    await db.ref("waiting").transaction(w => w && w.uid === me ? null : w);
+    await db.ref("waiting").transaction(w => !w || w.uid === me ? null : undefined);
     await find();
   } finally { $("skip").disabled = false; }
 };
@@ -157,7 +157,7 @@ function leave() {
   clearTimeout(timer); clearTimeout(typingTimer);
   if (!ref) return;
   ["p", "msgs", "ok", "end"].forEach(k => ref.child(k).off());
-  ref.child("end").set(true);
+  ref.child("end").set(true).catch(e => console.warn(e));
   ref = other = null;
 }
 
@@ -194,7 +194,7 @@ $("text").oninput = () => setTyping(!!$("text").value);
 $("text").onblur = () => setTyping(false);
 
 $("next").onclick = async () => {
-  if (ref) await db.ref("waiting").transaction(w => w && w.uid === me ? null : w);
+  if (ref) await db.ref("waiting").transaction(w => !w || w.uid === me ? null : undefined);
   leave(); $("chat").hidden = true; $("start").hidden = false;
 };
 
