@@ -92,14 +92,21 @@ const connect = () => ready || (ready = (async () => {
     connected = !!s.val();
     if (!connected) return;
     const mine = db.ref("online/" + me);
-    mine.onDisconnect().remove().then(() => mine.set(true)).catch(() => {});
+    mine.onDisconnect().remove().then(() => mine.set(firebase.database.ServerValue.TIMESTAMP)).catch(() => {});
   });
+  let offset = 0;
+  db.ref(".info/serverTimeOffset").on("value", s => offset = s.val() || 0);
+  setInterval(() => {
+    if (connected) db.ref("online/" + me).set(firebase.database.ServerValue.TIMESTAMP).catch(() => {});
+  }, 60000);
   db.ref("online").on("value",
-    s => $("count").textContent = `今の人数：${s.numChildren()}人`,
+    s => $("count").textContent = `今の人数：${countActive(s.val(), Date.now() + offset)}人`,
     () => $("count").textContent = "今の人数：ルールの更新が必要です");
 })().catch(e => { ready = null; throw e; }));
 
 const LIMIT = 99;
+// 直近5分以内に反応があった人だけを数える
+const countActive = (list, now) => Object.values(list || {}).filter(t => typeof t === "number" && now - t < 300000).length;
 if (new URLSearchParams(location.search).has("admin")) { try { localStorage.admin = "1"; } catch {} }
 
 // 接続数に数えないREST APIで、今の人数を確認する
@@ -109,9 +116,9 @@ async function isFull() {
   try {
     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     const user = (await firebase.auth().signInAnonymously()).user;
-    const res = await fetch(`${firebaseConfig.databaseURL}/online.json?shallow=true&auth=${await user.getIdToken()}`);
+    const res = await fetch(`${firebaseConfig.databaseURL}/online.json?auth=${await user.getIdToken()}`);
     if (!res.ok) return false;
-    return Object.keys((await res.json()) || {}).length >= LIMIT;
+    return countActive(await res.json(), Date.now()) >= LIMIT;
   } catch { return false; }
 }
 
