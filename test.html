@@ -117,7 +117,7 @@ async function find() {
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
-  const found = await rpc("find_room", { blocked: blocked() });
+  const found = await rpc("find_room", { blocked: blocked(), is_test: location.pathname.includes("/test") });
   room = found.id;
   await sb.realtime.setAuth();
   const c = ch = sb.channel("room:" + room, { config: { private: true } });
