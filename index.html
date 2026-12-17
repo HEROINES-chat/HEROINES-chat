@@ -19,7 +19,11 @@ button:disabled{opacity:.5}
 #bar button,#quote button{width:auto;flex:1;margin:.2rem 0;padding:.4rem;background:var(--card);color:var(--ink)}
 #quote span{flex:5;font-size:.85rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #log small{display:block;opacity:.65;border-left:3px solid #ff5fa8;padding-left:.4rem}
-#log b{display:block;font-weight:500}
+#log b{display:flex;justify-content:flex-end;gap:.25rem;margin:.2rem -.3rem -1.1rem 0;font-weight:500}
+#log b:empty{display:none}
+#log p:has(i){margin-bottom:.8rem}
+#log i{font-style:normal;font-size:.8rem;line-height:1.5;padding:0 .5rem;border-radius:1rem;background:var(--bg);border:2px solid #ff5fa8;box-shadow:0 1px 3px #0004}
+#log i.me{border-color:var(--go)}
 [hidden]{display:none!important}
 </style></head><body>
 <h1>HEROINES chat</h1>
@@ -183,7 +187,9 @@ function react(id, mine, e) {
   const p = find1(id);
   if (!p) return;
   p.dataset[mine ? "me" : "you"] = e;
-  p.querySelector("b").textContent = [p.dataset.me, p.dataset.you].filter(Boolean).join(" ");
+  p.querySelector("b").replaceChildren(...["you", "me"].filter(k => p.dataset[k]).map(k => {
+    const i = document.createElement("i"); i.className = k; i.textContent = p.dataset[k]; return i;
+  }));
 }
 
 // 離席中の相手には、戻ってから送る
