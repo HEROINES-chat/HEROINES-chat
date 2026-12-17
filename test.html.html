@@ -19,7 +19,11 @@ button:disabled{opacity:.5}
 #bar button,#quote button{width:auto;flex:1;margin:.2rem 0;padding:.4rem;background:var(--card);color:var(--ink)}
 #quote span{flex:5;font-size:.85rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #log small{display:block;opacity:.65;border-left:3px solid #ff5fa8;padding-left:.4rem}
-#log b{display:block;font-weight:500}
+#log b{display:flex;justify-content:flex-end;gap:.25rem;margin:.2rem -.3rem -1.1rem 0;font-weight:500}
+#log b:empty{display:none}
+#log p:has(i){margin-bottom:.8rem}
+#log i{font-style:normal;font-size:.8rem;line-height:1.5;padding:0 .5rem;border-radius:1rem;background:var(--bg);border:2px solid #ff5fa8;box-shadow:0 1px 3px #0004}
+#log i.me{border-color:var(--go)}
 [hidden]{display:none!important}
 </style></head><body>
 <h1>HEROINES chat</h1>
@@ -33,6 +37,7 @@ button:disabled{opacity:.5}
 <input id="xid" maxlength="16" placeholder="XのID（任意・教える押すまで非公開）" autocapitalize="off" autocorrect="off">
 <p><strong>出会い目的の利用は禁止です。</strong>ファン同士の推し語りに使ってね。</p>
 <p>本名・学校・住所・最寄り駅は書かないでね。嫌なことがあったら通報してください。通報すると直近の会話が管理人に送られます。</p>
+<label id="adminRow" hidden><input id="showAdmin" type="checkbox" checked style="width:auto;margin-right:.4rem">相手に「管理人」と表示する</label>
 <button id="go">相手をさがす</button>
 </section>
 
@@ -60,12 +65,42 @@ let me, room, ch, other, profile, myId, asked, ended, typing = false;
 let idleTimer, beatTimer, typingTimer, goneTimer, joinTimer, pingTimer;
 let away = false, pending = [], partner = "";
 try { $("xid").value = localStorage.xid || ""; } catch {}
-if (new URLSearchParams(location.search).has("admin")) { try { localStorage.admin = "1"; } catch {} }
-const isAdmin = () => { try { return localStorage.admin === "1"; } catch { return false; } };
 const blocked = () => { try { return JSON.parse(localStorage.sbBlocked || "[]"); } catch { return []; } };
 const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, args); if (error) throw error; return data; };
 const beat = async active => { const n = await rpc("beat", { active }); $("count").textContent = `今の人数：${n}人`; return n; };
-const send = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
+// 会話はTURN中継専用のWebRTC（相手にIPは伝わらない）。Supabaseはマッチと合図だけ
+let pc, dc, handlers = {}, ice, iceAt = 0, rtcTimer;
+const ready = () => dc?.readyState === "open";
+const send = (event, payload = {}) => { if (ready()) dc.send(JSON.stringify({ event, payload })); };
+const signal = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
+async function iceServers() {
+  if (ice && Date.now() - iceAt < 3600000) return ice;
+  const { data, error } = await sb.functions.invoke("turn");
+  if (error || !data?.iceServers) throw new Error("中継サーバーに接続できませんでした");
+  iceAt = Date.now();
+  return ice = data.iceServers;
+}
+function closeRtc() {
+  clearTimeout(rtcTimer);
+  if (dc) { dc.onmessage = dc.onopen = null; dc.close(); }
+  if (pc) { pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; pc.close(); }
+  pc = dc = null;
+}
+
+// 登録済みの端末だけに、表示の切り替えを出す
+try { $("showAdmin").checked = localStorage.showAdmin !== "0"; } catch {}
+$("showAdmin").onchange = () => { try { localStorage.showAdmin = $("showAdmin").checked ? "1" : "0"; } catch {} };
+sb.auth.getSession().then(async ({ data }) => {
+  if (!data.session) return;
+  const yes = await rpc("claim_admin", { pass: "" });
+  $("adminRow").hidden = !yes;
+  if (yes) { // 管理人は「探す」を押さなくても人数を表示（自分は数に入れない）
+    const show = () => beat(false).catch(() => {});
+    show(); setInterval(show, 15000);
+  }
+  // 押し間違いの解除：管理人の端末で ?admin を開いたときだけ、年齢の回答を消す
+  if (yes && new URLSearchParams(location.search).has("admin")) localStorage.removeItem("under18");
+}).catch(() => {});
 
 async function login() {
   let { data: { session } } = await sb.auth.getSession();
@@ -85,9 +120,14 @@ $("go").onclick = async () => {
   $("go").disabled = true;
   try {
     await login();
-    if (await beat(false) >= LIMIT && !isAdmin()) return alert("今は満員です。少し待ってからもう一度試してね");
+    if (new URLSearchParams(location.search).has("admin") && !(await rpc("claim_admin", { pass: "" }))) {
+      const pass = prompt("管理人の合言葉");
+      if (pass && !(await rpc("claim_admin", { pass }))) alert("合言葉が違います");
+    }
+    if (await beat(false) >= LIMIT && !(await rpc("claim_admin", { pass: "" }))) return alert("今は満員です。少し待ってからもう一度試してね");
+    $("adminRow").hidden = !(await rpc("claim_admin", { pass: "" }));
     await beat(true);
-    profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim() };
+    profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim(), hideAdmin: !$("showAdmin").checked };
     $("start").hidden = true; $("chat").hidden = false;
     clearInterval(beatTimer);
     beatTimer = setInterval(() => beat(true).catch(() => {}), 60000);
@@ -99,9 +139,10 @@ $("go").onclick = async () => {
 
 async function leave() {
   clearTimeout(typingTimer); clearTimeout(goneTimer); clearTimeout(joinTimer); clearInterval(pingTimer);
-  if (!ch) return;
-  const old = ch; ch = other = null;
+  if (!ch) return closeRtc();
+  const old = ch; if (!ended) send("bye"); ch = other = null;
   if (!ended) await old.send({ type: "broadcast", event: "bye", payload: {} });
+  closeRtc();
   await sb.removeChannel(old);
 }
 
@@ -111,48 +152,95 @@ async function find() {
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
-  const found = await rpc("find_room", { blocked: blocked() });
+  const found = await rpc("find_room", { blocked: blocked(), is_test: location.pathname.includes("/test") });
   room = found.id;
+  const servers = await iceServers();
   await sb.realtime.setAuth();
   const c = ch = sb.channel("room:" + room, { config: { private: true } });
   const hi = reply => c.send({ type: "broadcast", event: "hi", payload: { uid: me, reply, ...profile } });
-  const alive = () => { clearTimeout(goneTimer); goneTimer = setTimeout(finish, away ? 180000 : 20000); };
+  const alive = () => { clearTimeout(goneTimer); if (!document.hidden) goneTimer = setTimeout(finish, away ? 180000 : 130000); };
   // 相手が戻ったら表示を直して、離席中に書いた分を送り直す
   const back = () => {
     away = false; alive();
-    if (partner) $("status").textContent = partner;
+    if (partner && ready()) $("status").textContent = partner;
     pending.splice(0).forEach(([ev, data]) => send(ev, data));
   };
-  c.on("broadcast", { event: "away" }, () => {
+  handlers = {};
+  const on = (event, fn) => { handlers[event] = fn; };
+  const p = pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: "relay" });
+  const waiting = [];
+  let queue = Promise.resolve();
+  const use = d => {
+    dc = d;
+    d.onmessage = e => { const m = JSON.parse(e.data); handlers[m.event]?.({ payload: m.payload || {} }); };
+    d.onopen = () => {
+      if (c !== ch || ended) return;
+      clearTimeout(rtcTimer); $("status").textContent = partner;
+      if (myId) $("swap").disabled = false;
+      if (document.hidden) send("away");
+    };
+  };
+  p.ondatachannel = e => use(e.channel);
+  p.onicecandidate = e => { if (c === ch && e.candidate) signal("ice", e.candidate.toJSON()); };
+  p.onconnectionstatechange = () => {
+    if (c !== ch || ended || p.connectionState !== "failed") return;
+    finish(); $("status").textContent = "接続が切れました。「次の相手へ」を押してね";
+  };
+  const step = fn => { queue = queue.then(() => c === ch && fn()).catch(showError); };
+  c.on("broadcast", { event: "sdp" }, ({ payload }) => step(async () => {
+    await p.setRemoteDescription(payload);
+    for (const x of waiting.splice(0)) await p.addIceCandidate(x);
+    if (payload.type !== "offer") return;
+    await p.setLocalDescription(await p.createAnswer());
+    signal("sdp", p.localDescription.toJSON());
+  }));
+  c.on("broadcast", { event: "ice" }, ({ payload }) => step(async () => {
+    if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
+  }));
+  c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("away", () => {
     if (c !== ch || !other || ended) return;
     away = true; alive(); $("typing").textContent = ""; $("status").textContent = "相手は離席中です…";
   });
-  c.on("broadcast", { event: "back" }, () => { if (c === ch && other && !ended) back(); });
+  on("back", () => { if (c === ch && other && !ended) back(); });
   c.on("broadcast", { event: "hi" }, ({ payload: o }) => {
     if (c !== ch || ended) return;
     clearTimeout(joinTimer); back();
     if (!o.reply) hi(true);
     if (other) return;
     other = o.uid;
-    $("status").textContent = partner = `${String(o.name).slice(0, 12)}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20)}）とつながりました`;
+    const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
+    partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
+    $("status").textContent = "接続しています…";
+    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 20000);
+    if (me < other) step(async () => {
+      use(p.createDataChannel("chat"));
+      await p.setLocalDescription(await p.createOffer());
+      signal("sdp", p.localDescription.toJSON());
+    });
+    rpc("partner_is_admin", { r: room }).then(yes => {
+      if (!yes || o.hideAdmin || c !== ch || ended) return;
+      partner = `${nm}さん（管理人）とつながりました`;
+      if (!away && ready()) $("status").textContent = partner;
+    }).catch(() => {});
     if (!myId) $("swap").textContent = "XのID未登録（最初の画面で登録）";
-    else $("swap").disabled = false;
+    else if (ready()) $("swap").disabled = false;
   });
-  c.on("broadcast", { event: "ping" }, () => { if (c === ch && other && !ended) { if (away) back(); else alive(); } });
-  c.on("broadcast", { event: "msg" }, ({ payload }) => { if (c === ch) { touch(); add(String(payload.t).slice(0, 200), false, String(payload.i), String(payload.q || "")); } });
-  c.on("broadcast", { event: "react" }, ({ payload }) => { if (c === ch && EMOJI.concat("").includes(payload.e)) react(String(payload.i), false, payload.e); });
-  c.on("broadcast", { event: "typing" }, ({ payload }) => { if (c === ch && !ended) $("typing").textContent = payload.on ? "相手が入力中…" : ""; });
-  c.on("broadcast", { event: "ok" }, () => c === ch && showId().catch(showError));
-  c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("ping", () => { if (c === ch && other && !ended) { if (away) back(); else alive(); } });
+  on("msg", ({ payload }) => { if (c === ch) { touch(); add(String(payload.t).slice(0, 200), false, String(payload.i), String(payload.q || "")); } });
+  on("react", ({ payload }) => { if (c === ch && EMOJI.concat("").includes(payload.e)) react(String(payload.i), false, payload.e); });
+  on("typing", ({ payload }) => { if (c === ch && !ended) $("typing").textContent = payload.on ? "相手が入力中…" : ""; });
+  on("ok", () => c === ch && showId().catch(showError));
+  on("bye", () => c === ch && finish());
   c.subscribe(async status => {
     if (c !== ch) return;
     if (status === "SUBSCRIBED") {
       hi(false);
       clearInterval(pingTimer);
-      pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 8000);
+      pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 60000);
       // 相手がいた部屋に入ったのに反応がなければ、さがし直す
       if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 10000);
-    } else if (status === "CHANNEL_ERROR") $("status").textContent = "混み合っています。少し待ってからもう一度試してね";
+    } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && !ended) $("status").textContent = other ? "再接続しています…" : "接続できませんでした。少し待ってからもう一度試してね";
   });
 }
 
@@ -183,7 +271,9 @@ function react(id, mine, e) {
   const p = find1(id);
   if (!p) return;
   p.dataset[mine ? "me" : "you"] = e;
-  p.querySelector("b").textContent = [p.dataset.me, p.dataset.you].filter(Boolean).join(" ");
+  p.querySelector("b").replaceChildren(...["you", "me"].filter(k => p.dataset[k]).map(k => {
+    const i = document.createElement("i"); i.className = k; i.textContent = p.dataset[k]; return i;
+  }));
 }
 
 // 離席中の相手には、戻ってから送る
@@ -234,12 +324,12 @@ $("skip").onclick = async () => {
   $("skip").disabled = true; // 二重押し防止（処理が終わればすぐ戻る）
   try { await find(); } finally { $("skip").disabled = false; }
 };
-addEventListener("pagehide", () => send("bye"));
+addEventListener("pagehide", () => { send("bye"); signal("bye"); });
 document.addEventListener("visibilitychange", () => {
   if (!ch || ended) return;
-  if (document.hidden) return send("away");
+  if (document.hidden) { clearTimeout(goneTimer); return send("away"); }
   send("back");
-  if (other) { clearTimeout(goneTimer); goneTimer = setTimeout(finish, away ? 180000 : 20000); }
+  if (other) { clearTimeout(goneTimer); goneTimer = setTimeout(finish, away ? 180000 : 130000); }
   if (asked) showId().catch(() => {});
 });
 $("next").onclick = () => stop();
@@ -247,14 +337,14 @@ $("next").onclick = () => stop();
 $("form").onsubmit = e => {
   e.preventDefault();
   const t = $("text").value.trim();
-  if (!t || !other || ended) return;
+  if (!t || !other || ended || !ready()) return;
   const i = Math.random().toString(36).slice(2, 10), q = replyTo;
   deliver("msg", { i, t, q });
   add(t, true, i, q); replyTo = ""; $("quote").hidden = true; $("text").value = ""; setTyping(false);
 };
 
 $("swap").onclick = async () => {
-  if (!other || ended) return;
+  if (!other || ended || !ready()) return;
   let under = false;
   try { under = localStorage.under18 === "1"; } catch {}
   if (!under && !confirm("XのID交換は18歳以上のみです。\nあなたは18歳以上ですか？")) {
