@@ -26,6 +26,9 @@ button:disabled{opacity:.5}
 #log i.me{border-color:var(--go)}
 #notice{background:var(--me);padding:.6rem .8rem;border-radius:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}
 #adminRow[hidden]~#panel,[hidden]{display:none!important}
+#stamps{display:flex;flex-wrap:wrap;gap:.3rem}
+#stamps button{width:auto;flex:1;margin:0;padding:.3rem .5rem;font-size:.8rem;background:var(--card);color:var(--ink)}
+#log p.stamp{font-size:1.5rem;font-weight:900;background:var(--card);border:3px dashed #ff5fa8}
 </style></head><body>
 <h1>HEROINES chat</h1>
 <p>HEROINESファン同士の1対1チャット（非公式のファンサイトです）</p>
@@ -54,6 +57,7 @@ button:disabled{opacity:.5}
 <p id="typing" aria-live="polite" style="margin:0;min-height:1.6em;font-size:.85rem"></p>
 <div id="bar" hidden></div>
 <div id="quote" hidden><span></span><button type="button">×</button></div>
+<div id="stamps" hidden></div>
 <form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
@@ -190,6 +194,7 @@ async function find() {
     if (partner && ready()) $("status").textContent = partner;
     pending.splice(0).forEach(([ev, data]) => send(ev, data));
   };
+  theirAdmin = false; $("stamps").hidden = $("adminRow").hidden;
   handlers = {};
   const on = (event, fn) => { handlers[event] = fn; };
   const p = pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: "relay" });
@@ -223,6 +228,7 @@ async function find() {
     if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
   }));
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("stamp", ({ payload }) => { if (c === ch && theirAdmin && STAMPS[payload.n]) { touch(); stamp(payload.n, false, String(payload.i)); } });
   on("away", () => {
     if (c !== ch || !other || ended) return;
     away = true; alive(); $("typing").textContent = ""; $("status").textContent = "相手は離席中です…";
@@ -244,6 +250,7 @@ async function find() {
       signal("sdp", p.localDescription.toJSON());
     });
     rpc("partner_is_admin", { r: room }).then(yes => {
+      if (c === ch) theirAdmin = yes === true;
       if (!yes || o.hideAdmin || c !== ch || ended) return;
       partner = `${nm}さん（管理人）とつながりました`;
       if (!away && ready()) $("status").textContent = partner;
@@ -281,6 +288,10 @@ async function showId() {
 
 const EMOJI = ["❤️", "👍", "😂", "😭", "✨"];
 let pick = "", replyTo = "";
+// 管理人限定スタンプ（受け取り側でも、相手が管理人か確認する）
+const STAMPS = ["🎉 大当たり！", "💖 推し最高！", "👑 管理人参上", "🙌 わかる！", "😭 尊い…", "✨ また話そ！"];
+let theirAdmin = false;
+function stamp(n, mine, i) { add(STAMPS[n], mine, i); $("log").lastChild.classList.add("stamp"); }
 const find1 = id => [...$("log").children].find(p => id && p.dataset.id === id);
 
 function add(text, mine, id, q) {
@@ -309,6 +320,11 @@ function button(label, fn) {
   b.type = "button"; b.textContent = label; b.onclick = fn;
   return b;
 }
+$("stamps").append(...STAMPS.map((label, n) => button(label, () => {
+  if (!other || ended || !ready()) return;
+  const i = Math.random().toString(36).slice(2, 10);
+  deliver("stamp", { n, i }); stamp(n, true, i);
+})));
 $("bar").append(...EMOJI.map(e => button(e, () => {
   const p = find1(pick); $("bar").hidden = true;
   if (!p || ended) return;
