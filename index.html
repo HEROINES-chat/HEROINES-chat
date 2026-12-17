@@ -139,7 +139,7 @@ async function find() {
   await sb.realtime.setAuth();
   const c = ch = sb.channel("room:" + room, { config: { private: true } });
   const hi = reply => c.send({ type: "broadcast", event: "hi", payload: { uid: me, reply, ...profile } });
-  const alive = () => { clearTimeout(goneTimer); if (!document.hidden) goneTimer = setTimeout(finish, away ? 180000 : 70000); };
+  const alive = () => { clearTimeout(goneTimer); if (!document.hidden) goneTimer = setTimeout(finish, away ? 180000 : 130000); };
   // 相手が戻ったら表示を直して、離席中に書いた分を送り直す
   const back = () => {
     away = false; alive();
@@ -178,7 +178,7 @@ async function find() {
     if (status === "SUBSCRIBED") {
       hi(false);
       clearInterval(pingTimer);
-      pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 30000);
+      pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 60000);
       // 相手がいた部屋に入ったのに反応がなければ、さがし直す
       if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 10000);
     } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && !ended) $("status").textContent = other ? "再接続しています…" : "接続できませんでした。少し待ってからもう一度試してね";
@@ -270,7 +270,7 @@ document.addEventListener("visibilitychange", () => {
   if (!ch || ended) return;
   if (document.hidden) { clearTimeout(goneTimer); return send("away"); }
   send("back");
-  if (other) { clearTimeout(goneTimer); goneTimer = setTimeout(finish, away ? 180000 : 70000); }
+  if (other) { clearTimeout(goneTimer); goneTimer = setTimeout(finish, away ? 180000 : 130000); }
   if (asked) showId().catch(() => {});
 });
 $("next").onclick = () => stop();
