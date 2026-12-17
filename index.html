@@ -77,6 +77,10 @@ sb.auth.getSession().then(async ({ data }) => {
   if (!data.session) return;
   const yes = await rpc("claim_admin", { pass: "" });
   $("adminRow").hidden = !yes;
+  if (yes) { // 管理人は「探す」を押さなくても人数を表示（自分は数に入れない）
+    const show = () => beat(false).catch(() => {});
+    show(); setInterval(show, 15000);
+  }
   // 押し間違いの解除：管理人の端末で ?admin を開いたときだけ、年齢の回答を消す
   if (yes && new URLSearchParams(location.search).has("admin")) localStorage.removeItem("under18");
 }).catch(() => {});
