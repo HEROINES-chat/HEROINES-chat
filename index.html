@@ -37,6 +37,7 @@ button:disabled{opacity:.5}
 <input id="xid" maxlength="16" placeholder="XのID（任意・教える押すまで非公開）" autocapitalize="off" autocorrect="off">
 <p><strong>出会い目的の利用は禁止です。</strong>ファン同士の推し語りに使ってね。</p>
 <p>本名・学校・住所・最寄り駅は書かないでね。嫌なことがあったら通報してください。通報すると直近の会話が管理人に送られます。</p>
+<label id="adminRow" hidden><input id="showAdmin" type="checkbox" checked style="width:auto;margin-right:.4rem">相手に「管理人」と表示する</label>
 <button id="go">相手をさがす</button>
 </section>
 
@@ -69,6 +70,13 @@ const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, a
 const beat = async active => { const n = await rpc("beat", { active }); $("count").textContent = `今の人数：${n}人`; return n; };
 const send = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
 
+// 登録済みの端末だけに、表示の切り替えを出す
+try { $("showAdmin").checked = localStorage.showAdmin !== "0"; } catch {}
+$("showAdmin").onchange = () => { try { localStorage.showAdmin = $("showAdmin").checked ? "1" : "0"; } catch {} };
+sb.auth.getSession().then(async ({ data }) => {
+  if (data.session) $("adminRow").hidden = !(await rpc("claim_admin", { pass: "" }));
+}).catch(() => {});
+
 async function login() {
   let { data: { session } } = await sb.auth.getSession();
   if (!session) {
@@ -92,8 +100,9 @@ $("go").onclick = async () => {
       if (pass && !(await rpc("claim_admin", { pass }))) alert("合言葉が違います");
     }
     if (await beat(false) >= LIMIT && !(await rpc("claim_admin", { pass: "" }))) return alert("今は満員です。少し待ってからもう一度試してね");
+    $("adminRow").hidden = !(await rpc("claim_admin", { pass: "" }));
     await beat(true);
-    profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim() };
+    profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim(), hideAdmin: !$("showAdmin").checked };
     $("start").hidden = true; $("chat").hidden = false;
     clearInterval(beatTimer);
     beatTimer = setInterval(() => beat(true).catch(() => {}), 60000);
@@ -143,7 +152,7 @@ async function find() {
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
     $("status").textContent = partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
     rpc("partner_is_admin", { r: room }).then(yes => {
-      if (!yes || c !== ch || ended) return;
+      if (!yes || o.hideAdmin || c !== ch || ended) return;
       partner = `${nm}さん（管理人）とつながりました`;
       if (!away) $("status").textContent = partner;
     }).catch(() => {});
