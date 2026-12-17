@@ -68,7 +68,24 @@ try { $("xid").value = localStorage.xid || ""; } catch {}
 const blocked = () => { try { return JSON.parse(localStorage.sbBlocked || "[]"); } catch { return []; } };
 const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, args); if (error) throw error; return data; };
 const beat = async active => { const n = await rpc("beat", { active }); $("count").textContent = `今の人数：${n}人`; return n; };
-const send = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
+// 会話はTURN中継専用のWebRTC（相手にIPは伝わらない）。Supabaseはマッチと合図だけ
+let pc, dc, handlers = {}, ice, iceAt = 0, rtcTimer;
+const ready = () => dc?.readyState === "open";
+const send = (event, payload = {}) => { if (ready()) dc.send(JSON.stringify({ event, payload })); };
+const signal = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
+async function iceServers() {
+  if (ice && Date.now() - iceAt < 3600000) return ice;
+  const { data, error } = await sb.functions.invoke("turn");
+  if (error || !data?.iceServers) throw new Error("中継サーバーに接続できませんでした");
+  iceAt = Date.now();
+  return ice = data.iceServers;
+}
+function closeRtc() {
+  clearTimeout(rtcTimer);
+  if (dc) { dc.onmessage = dc.onopen = null; dc.close(); }
+  if (pc) { pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; pc.close(); }
+  pc = dc = null;
+}
 
 // 登録済みの端末だけに、表示の切り替えを出す
 try { $("showAdmin").checked = localStorage.showAdmin !== "0"; } catch {}
@@ -122,9 +139,10 @@ $("go").onclick = async () => {
 
 async function leave() {
   clearTimeout(typingTimer); clearTimeout(goneTimer); clearTimeout(joinTimer); clearInterval(pingTimer);
-  if (!ch) return;
-  const old = ch; ch = other = null;
+  if (!ch) return closeRtc();
+  const old = ch; if (!ended) send("bye"); ch = other = null;
   if (!ended) await old.send({ type: "broadcast", event: "bye", payload: {} });
+  closeRtc();
   await sb.removeChannel(old);
 }
 
@@ -136,6 +154,7 @@ async function find() {
   await beat(true);
   const found = await rpc("find_room", { blocked: blocked(), is_test: location.pathname.includes("/test") });
   room = found.id;
+  const servers = await iceServers();
   await sb.realtime.setAuth();
   const c = ch = sb.channel("room:" + room, { config: { private: true } });
   const hi = reply => c.send({ type: "broadcast", event: "hi", payload: { uid: me, reply, ...profile } });
@@ -143,14 +162,47 @@ async function find() {
   // 相手が戻ったら表示を直して、離席中に書いた分を送り直す
   const back = () => {
     away = false; alive();
-    if (partner) $("status").textContent = partner;
+    if (partner && ready()) $("status").textContent = partner;
     pending.splice(0).forEach(([ev, data]) => send(ev, data));
   };
-  c.on("broadcast", { event: "away" }, () => {
+  handlers = {};
+  const on = (event, fn) => { handlers[event] = fn; };
+  const p = pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: "relay" });
+  const waiting = [];
+  let queue = Promise.resolve();
+  const use = d => {
+    dc = d;
+    d.onmessage = e => { const m = JSON.parse(e.data); handlers[m.event]?.({ payload: m.payload || {} }); };
+    d.onopen = () => {
+      if (c !== ch || ended) return;
+      clearTimeout(rtcTimer); $("status").textContent = partner;
+      if (myId) $("swap").disabled = false;
+      if (document.hidden) send("away");
+    };
+  };
+  p.ondatachannel = e => use(e.channel);
+  p.onicecandidate = e => { if (c === ch && e.candidate) signal("ice", e.candidate.toJSON()); };
+  p.onconnectionstatechange = () => {
+    if (c !== ch || ended || p.connectionState !== "failed") return;
+    finish(); $("status").textContent = "接続が切れました。「次の相手へ」を押してね";
+  };
+  const step = fn => { queue = queue.then(() => c === ch && fn()).catch(showError); };
+  c.on("broadcast", { event: "sdp" }, ({ payload }) => step(async () => {
+    await p.setRemoteDescription(payload);
+    for (const x of waiting.splice(0)) await p.addIceCandidate(x);
+    if (payload.type !== "offer") return;
+    await p.setLocalDescription(await p.createAnswer());
+    signal("sdp", p.localDescription.toJSON());
+  }));
+  c.on("broadcast", { event: "ice" }, ({ payload }) => step(async () => {
+    if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
+  }));
+  c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("away", () => {
     if (c !== ch || !other || ended) return;
     away = true; alive(); $("typing").textContent = ""; $("status").textContent = "相手は離席中です…";
   });
-  c.on("broadcast", { event: "back" }, () => { if (c === ch && other && !ended) back(); });
+  on("back", () => { if (c === ch && other && !ended) back(); });
   c.on("broadcast", { event: "hi" }, ({ payload: o }) => {
     if (c !== ch || ended) return;
     clearTimeout(joinTimer); back();
@@ -158,21 +210,28 @@ async function find() {
     if (other) return;
     other = o.uid;
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
-    $("status").textContent = partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
+    partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
+    $("status").textContent = "接続しています…";
+    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 20000);
+    if (me < other) step(async () => {
+      use(p.createDataChannel("chat"));
+      await p.setLocalDescription(await p.createOffer());
+      signal("sdp", p.localDescription.toJSON());
+    });
     rpc("partner_is_admin", { r: room }).then(yes => {
       if (!yes || o.hideAdmin || c !== ch || ended) return;
       partner = `${nm}さん（管理人）とつながりました`;
-      if (!away) $("status").textContent = partner;
+      if (!away && ready()) $("status").textContent = partner;
     }).catch(() => {});
     if (!myId) $("swap").textContent = "XのID未登録（最初の画面で登録）";
-    else $("swap").disabled = false;
+    else if (ready()) $("swap").disabled = false;
   });
-  c.on("broadcast", { event: "ping" }, () => { if (c === ch && other && !ended) { if (away) back(); else alive(); } });
-  c.on("broadcast", { event: "msg" }, ({ payload }) => { if (c === ch) { touch(); add(String(payload.t).slice(0, 200), false, String(payload.i), String(payload.q || "")); } });
-  c.on("broadcast", { event: "react" }, ({ payload }) => { if (c === ch && EMOJI.concat("").includes(payload.e)) react(String(payload.i), false, payload.e); });
-  c.on("broadcast", { event: "typing" }, ({ payload }) => { if (c === ch && !ended) $("typing").textContent = payload.on ? "相手が入力中…" : ""; });
-  c.on("broadcast", { event: "ok" }, () => c === ch && showId().catch(showError));
-  c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("ping", () => { if (c === ch && other && !ended) { if (away) back(); else alive(); } });
+  on("msg", ({ payload }) => { if (c === ch) { touch(); add(String(payload.t).slice(0, 200), false, String(payload.i), String(payload.q || "")); } });
+  on("react", ({ payload }) => { if (c === ch && EMOJI.concat("").includes(payload.e)) react(String(payload.i), false, payload.e); });
+  on("typing", ({ payload }) => { if (c === ch && !ended) $("typing").textContent = payload.on ? "相手が入力中…" : ""; });
+  on("ok", () => c === ch && showId().catch(showError));
+  on("bye", () => c === ch && finish());
   c.subscribe(async status => {
     if (c !== ch) return;
     if (status === "SUBSCRIBED") {
@@ -265,7 +324,7 @@ $("skip").onclick = async () => {
   $("skip").disabled = true; // 二重押し防止（処理が終わればすぐ戻る）
   try { await find(); } finally { $("skip").disabled = false; }
 };
-addEventListener("pagehide", () => send("bye"));
+addEventListener("pagehide", () => { send("bye"); signal("bye"); });
 document.addEventListener("visibilitychange", () => {
   if (!ch || ended) return;
   if (document.hidden) { clearTimeout(goneTimer); return send("away"); }
@@ -278,14 +337,14 @@ $("next").onclick = () => stop();
 $("form").onsubmit = e => {
   e.preventDefault();
   const t = $("text").value.trim();
-  if (!t || !other || ended) return;
+  if (!t || !other || ended || !ready()) return;
   const i = Math.random().toString(36).slice(2, 10), q = replyTo;
   deliver("msg", { i, t, q });
   add(t, true, i, q); replyTo = ""; $("quote").hidden = true; $("text").value = ""; setTyping(false);
 };
 
 $("swap").onclick = async () => {
-  if (!other || ended) return;
+  if (!other || ended || !ready()) return;
   let under = false;
   try { under = localStorage.under18 === "1"; } catch {}
   if (!under && !confirm("XのID交換は18歳以上のみです。\nあなたは18歳以上ですか？")) {
