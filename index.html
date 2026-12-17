@@ -279,7 +279,7 @@ async function find() {
     partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
     $("status").textContent = "接続しています…";
     addHistory(nm, String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", ""));
-    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 20000);
+    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 40000);
     if (me < other) step(async () => {
       use(p.createDataChannel("chat"));
       await p.setLocalDescription(await p.createOffer());
@@ -307,7 +307,7 @@ async function find() {
       clearInterval(pingTimer);
       pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 60000);
       // 相手がいた部屋に入ったのに反応がなければ、さがし直す
-      if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 10000);
+      if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 20000);
     } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && !ended) $("status").textContent = other ? "再接続しています…" : "接続できませんでした。少し待ってからもう一度試してね";
   });
 }
