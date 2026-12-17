@@ -26,6 +26,15 @@ button:disabled{opacity:.5}
 #log i.me{border-color:var(--go)}
 #notice{background:var(--me);padding:.6rem .8rem;border-radius:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}
 #adminRow[hidden]~#panel,[hidden]{display:none!important}
+#stamps{display:flex;flex-wrap:wrap;gap:.3rem}
+#stamps button{width:auto;flex:1;margin:0;padding:.3rem .5rem;font-size:.8rem;background:var(--card);color:var(--ink)}
+#log p.stamp{font-size:1.5rem;font-weight:900;background:var(--card);border:3px dashed #ff5fa8}
+#hist{margin:.5rem 0}
+#hist summary{cursor:pointer;font-weight:900;padding:.3rem 0}
+#histList{max-height:14rem;overflow-y:auto}
+#histList p{margin:.25rem 0;padding:.4rem .7rem;border-radius:.8rem;background:var(--card);overflow-wrap:anywhere;font-size:.9rem}
+#histList small{opacity:.65;margin-left:.4rem}
+#histClear{background:var(--card);color:var(--ink);font-weight:500;font-size:.85rem;padding:.4rem}
 </style></head><body>
 <h1>HEROINES chat</h1>
 <p>HEROINESファン同士の1対1チャット（非公式のファンサイトです）</p>
@@ -45,6 +54,7 @@ button:disabled{opacity:.5}
 <label><input id="closed" type="checkbox" style="width:auto;margin-right:.4rem">メンテナンス中にする</label>
 <button type="button" id="save">お知らせ・メンテを反映</button>
 </div>
+<details id="hist"><summary id="histSum">最近話した人</summary><div id="histList"></div><button type="button" id="histClear">履歴を消す</button></details>
 <button id="go">相手をさがす</button>
 </section>
 
@@ -54,6 +64,7 @@ button:disabled{opacity:.5}
 <p id="typing" aria-live="polite" style="margin:0;min-height:1.6em;font-size:.85rem"></p>
 <div id="bar" hidden></div>
 <div id="quote" hidden><span></span><button type="button">×</button></div>
+<div id="stamps" hidden></div>
 <form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
@@ -75,6 +86,34 @@ try { $("xid").value = localStorage.xid || ""; } catch {}
 const blocked = () => { try { return JSON.parse(localStorage.sbBlocked || "[]"); } catch { return []; } };
 const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, args); if (error) throw error; return data; };
 const beat = async active => { const n = await rpc("beat", { active }); $("count").textContent = `今の人数：${n}人`; return n; };
+// 最近話した人の履歴（この端末にだけ保存。最大30人）
+const HIST_MAX = 30;
+function history() { try { const h = JSON.parse(localStorage.sbHistory || "[]"); return Array.isArray(h) ? h : []; } catch { return []; } }
+function addHistory(n, o) {
+  try {
+    const h = history().filter(x => !(x.n === n && x.o === o));
+    h.unshift({ n, o, t: Date.now() });
+    localStorage.sbHistory = JSON.stringify(h.slice(0, HIST_MAX));
+  } catch {}
+  renderHistory();
+}
+function renderHistory() {
+  const h = history(), box = $("histList");
+  box.replaceChildren(...h.map(x => {
+    const p = document.createElement("p"), d = new Date(x.t), s = document.createElement("small");
+    p.textContent = `${String(x.n).slice(0, 12)}さん（推し：${String(x.o).slice(0, 20)}）`;
+    s.textContent = `${d.getMonth() + 1}/${d.getDate()}`;
+    p.append(s); return p;
+  }));
+  $("histSum").textContent = h.length ? `最近話した人（${h.length}人）` : "最近話した人（まだいません）";
+  $("histClear").hidden = !h.length;
+}
+$("histClear").onclick = () => {
+  if (!confirm("履歴をすべて消しますか？")) return;
+  try { localStorage.removeItem("sbHistory"); } catch {}
+  renderHistory();
+};
+renderHistory();
 // 会話はTURN中継専用のWebRTC（相手にIPは伝わらない）。Supabaseはマッチと合図だけ
 let pc, dc, handlers = {}, ice, iceAt = 0, rtcTimer;
 const ready = () => dc?.readyState === "open";
@@ -190,6 +229,7 @@ async function find() {
     if (partner && ready()) $("status").textContent = partner;
     pending.splice(0).forEach(([ev, data]) => send(ev, data));
   };
+  theirAdmin = false; $("stamps").hidden = $("adminRow").hidden;
   handlers = {};
   const on = (event, fn) => { handlers[event] = fn; };
   const p = pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: "relay" });
@@ -223,6 +263,7 @@ async function find() {
     if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
   }));
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("stamp", ({ payload }) => { if (c === ch && theirAdmin && STAMPS[payload.n]) { touch(); stamp(payload.n, false, String(payload.i)); } });
   on("away", () => {
     if (c !== ch || !other || ended) return;
     away = true; alive(); $("typing").textContent = ""; $("status").textContent = "相手は離席中です…";
@@ -237,6 +278,7 @@ async function find() {
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
     partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
     $("status").textContent = "接続しています…";
+    addHistory(nm, String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", ""));
     rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 20000);
     if (me < other) step(async () => {
       use(p.createDataChannel("chat"));
@@ -244,6 +286,7 @@ async function find() {
       signal("sdp", p.localDescription.toJSON());
     });
     rpc("partner_is_admin", { r: room }).then(yes => {
+      if (c === ch) theirAdmin = yes === true;
       if (!yes || o.hideAdmin || c !== ch || ended) return;
       partner = `${nm}さん（管理人）とつながりました`;
       if (!away && ready()) $("status").textContent = partner;
@@ -281,6 +324,10 @@ async function showId() {
 
 const EMOJI = ["❤️", "👍", "😂", "😭", "✨"];
 let pick = "", replyTo = "";
+// 管理人限定スタンプ（受け取り側でも、相手が管理人か確認する）
+const STAMPS = ["🎉 大当たり！", "💖 推し最高！", "👑 管理人参上", "🙌 わかる！", "😭 尊い…", "✨ また話そ！"];
+let theirAdmin = false;
+function stamp(n, mine, i) { add(STAMPS[n], mine, i); $("log").lastChild.classList.add("stamp"); }
 const find1 = id => [...$("log").children].find(p => id && p.dataset.id === id);
 
 function add(text, mine, id, q) {
@@ -309,6 +356,11 @@ function button(label, fn) {
   b.type = "button"; b.textContent = label; b.onclick = fn;
   return b;
 }
+$("stamps").append(...STAMPS.map((label, n) => button(label, () => {
+  if (!other || ended || !ready()) return;
+  const i = Math.random().toString(36).slice(2, 10);
+  deliver("stamp", { n, i }); stamp(n, true, i);
+})));
 $("bar").append(...EMOJI.map(e => button(e, () => {
   const p = find1(pick); $("bar").hidden = true;
   if (!p || ended) return;
