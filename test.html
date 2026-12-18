@@ -29,6 +29,13 @@ button:disabled{opacity:.5}
 #stamps{display:flex;flex-wrap:wrap;gap:.3rem}
 #stamps button{width:auto;flex:1;margin:0;padding:.3rem .5rem;font-size:.8rem;background:var(--card);color:var(--ink)}
 #log p.stamp{font-size:1.5rem;font-weight:900;background:var(--card);border:3px dashed #ff5fa8}
+#hist{margin:.5rem 0}
+#hist summary{cursor:pointer;font-weight:900;padding:.3rem 0}
+#histList{max-height:14rem;overflow-y:auto}
+#histList p{margin:.25rem 0;padding:.4rem .7rem;border-radius:.8rem;background:var(--card);overflow-wrap:anywhere;font-size:.9rem}
+#histList small{opacity:.65;margin-left:.4rem}
+#histClear{background:var(--card);color:var(--ink);font-weight:500;font-size:.85rem;padding:.4rem}
+#dbg{font-size:.7rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);padding:.5rem;border-radius:.6rem;max-height:40vh;overflow:auto}
 </style></head><body>
 <h1>HEROINES chat</h1>
 <p>HEROINESファン同士の1対1チャット（非公式のファンサイトです）</p>
@@ -48,6 +55,7 @@ button:disabled{opacity:.5}
 <label><input id="closed" type="checkbox" style="width:auto;margin-right:.4rem">メンテナンス中にする</label>
 <button type="button" id="save">お知らせ・メンテを反映</button>
 </div>
+<details id="hist"><summary id="histSum">最近話した人</summary><div id="histList"></div><button type="button" id="histClear">履歴を消す</button></details>
 <button id="go">相手をさがす</button>
 </section>
 
@@ -62,6 +70,7 @@ button:disabled{opacity:.5}
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
 <div class="row"><button id="next">終了</button><button id="report">通報・ブロック</button></div>
+<pre id="dbg" hidden></pre>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -72,6 +81,11 @@ window.onunhandledrejection = e => showError(e.reason);
 const sb = supabase.createClient("https://jcwpuapyihjirmuidagc.supabase.co", "sb_publishable_6sIGCa5I7Hirj-pKf7Lyow_pY48kagZ");
 const LIMIT = 190;
 const $ = id => document.getElementById(id);
+// ?debug を付けて開くと、接続の経過が画面に出る（合言葉やキーは出さない）
+const DEBUG = /[?&]debug/.test(location.search);
+let dbgT = Date.now();
+const dbg = m => { if (!DEBUG) return; const e = $("dbg"); e.hidden = false; e.textContent += `[${((Date.now() - dbgT) / 1000).toFixed(1)}s] ${m}\n`; e.scrollTop = 1e9; };
+const ctype = s => (/ typ (\w+)/.exec(s || "") || [])[1] || "?";
 let me, room, ch, other, profile, myId, asked, ended, typing = false;
 let idleTimer, beatTimer, typingTimer, goneTimer, joinTimer, pingTimer;
 let away = false, pending = [], partner = "";
@@ -79,8 +93,36 @@ try { $("xid").value = localStorage.xid || ""; } catch {}
 const blocked = () => { try { return JSON.parse(localStorage.sbBlocked || "[]"); } catch { return []; } };
 const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, args); if (error) throw error; return data; };
 const beat = async active => { const n = await rpc("beat", { active }); $("count").textContent = `今の人数：${n}人`; return n; };
+// 最近話した人の履歴（この端末にだけ保存。最大30人）
+const HIST_MAX = 30;
+function history() { try { const h = JSON.parse(localStorage.sbHistory || "[]"); return Array.isArray(h) ? h : []; } catch { return []; } }
+function addHistory(n, o) {
+  try {
+    const h = history().filter(x => !(x.n === n && x.o === o));
+    h.unshift({ n, o, t: Date.now() });
+    localStorage.sbHistory = JSON.stringify(h.slice(0, HIST_MAX));
+  } catch {}
+  renderHistory();
+}
+function renderHistory() {
+  const h = history(), box = $("histList");
+  box.replaceChildren(...h.map(x => {
+    const p = document.createElement("p"), d = new Date(x.t), s = document.createElement("small");
+    p.textContent = `${String(x.n).slice(0, 12)}さん（推し：${String(x.o).slice(0, 20)}）`;
+    s.textContent = `${d.getMonth() + 1}/${d.getDate()}`;
+    p.append(s); return p;
+  }));
+  $("histSum").textContent = h.length ? `最近話した人（${h.length}人）` : "最近話した人（まだいません）";
+  $("histClear").hidden = !h.length;
+}
+$("histClear").onclick = () => {
+  if (!confirm("履歴をすべて消しますか？")) return;
+  try { localStorage.removeItem("sbHistory"); } catch {}
+  renderHistory();
+};
+renderHistory();
 // 会話はTURN中継専用のWebRTC（相手にIPは伝わらない）。Supabaseはマッチと合図だけ
-let pc, dc, handlers = {}, ice, iceAt = 0, rtcTimer;
+let pc, dc, handlers = {}, ice, iceAt = 0, rtcTimer, rtcTick;
 const ready = () => dc?.readyState === "open";
 const send = (event, payload = {}) => { if (ready()) dc.send(JSON.stringify({ event, payload })); };
 const signal = (event, payload = {}) => ch && ch.send({ type: "broadcast", event, payload });
@@ -92,7 +134,7 @@ async function iceServers() {
   return ice = data.iceServers;
 }
 function closeRtc() {
-  clearTimeout(rtcTimer);
+  clearTimeout(rtcTimer); clearInterval(rtcTick);
   if (dc) { dc.onmessage = dc.onopen = null; dc.close(); }
   if (pc) { pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; pc.close(); }
   pc = dc = null;
@@ -177,13 +219,16 @@ async function leave() {
 
 async function find() {
   await leave();
+  dbgT = Date.now(); if (DEBUG) $("dbg").textContent = "";
   asked = ended = typing = away = false; pending = []; partner = ""; $("typing").textContent = ""; $("text").value = "";
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
   const found = await rpc("find_room", { blocked: blocked(), is_test: location.pathname.includes("/test") });
   room = found.id;
+  dbg("部屋に入った（相手待ち=" + !found.joined + "）");
   const servers = await iceServers();
+  dbg("中継サーバー: " + servers.flatMap(x => [].concat(x.urls)).map(u => u.replace(/\?.*/, "")).join(" , "));
   await sb.realtime.setAuth();
   const c = ch = sb.channel("room:" + room, { config: { private: true } });
   const hi = reply => c.send({ type: "broadcast", event: "hi", payload: { uid: me, reply, ...profile } });
@@ -198,12 +243,18 @@ async function find() {
   handlers = {};
   const on = (event, fn) => { handlers[event] = fn; };
   const p = pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: "relay" });
+  p.onicecandidateerror = e => dbg(`ICEエラー ${e.errorCode} ${e.errorText || ""} ${String(e.url || "").replace(/\?.*/, "")}`);
+  p.oniceconnectionstatechange = () => dbg("ice: " + p.iceConnectionState);
+  p.onicegatheringstatechange = () => dbg("gather: " + p.iceGatheringState);
+  p.onsignalingstatechange = () => dbg("signaling: " + p.signalingState);
   const waiting = [];
   let queue = Promise.resolve();
   const use = d => {
     dc = d;
     d.onmessage = e => { const m = JSON.parse(e.data); handlers[m.event]?.({ payload: m.payload || {} }); };
+    d.onclose = () => dbg("データチャネル close");
     d.onopen = () => {
+      dbg("データチャネル open");
       if (c !== ch || ended) return;
       clearTimeout(rtcTimer); $("status").textContent = partner;
       if (myId) $("swap").disabled = false;
@@ -211,13 +262,15 @@ async function find() {
     };
   };
   p.ondatachannel = e => use(e.channel);
-  p.onicecandidate = e => { if (c === ch && e.candidate) signal("ice", e.candidate.toJSON()); };
+  p.onicecandidate = e => { dbg(e.candidate ? "自分の候補: " + ctype(e.candidate.candidate) : "候補の収集おわり"); if (c === ch && e.candidate) signal("ice", e.candidate.toJSON()); };
   p.onconnectionstatechange = () => {
+    dbg("conn: " + p.connectionState);
     if (c !== ch || ended || p.connectionState !== "failed") return;
     finish(); $("status").textContent = "接続が切れました。「次の相手へ」を押してね";
   };
-  const step = fn => { queue = queue.then(() => c === ch && fn()).catch(showError); };
+  const step = fn => { queue = queue.then(() => c === ch && fn()).catch(e => { dbg("エラー: " + (e && (e.message || e))); showError(e); }); };
   c.on("broadcast", { event: "sdp" }, ({ payload }) => step(async () => {
+    dbg("sdp受信: " + payload.type);
     await p.setRemoteDescription(payload);
     for (const x of waiting.splice(0)) await p.addIceCandidate(x);
     if (payload.type !== "offer") return;
@@ -225,6 +278,7 @@ async function find() {
     signal("sdp", p.localDescription.toJSON());
   }));
   c.on("broadcast", { event: "ice" }, ({ payload }) => step(async () => {
+    dbg("ice受信: " + ctype(payload.candidate));
     if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
   }));
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
@@ -243,7 +297,11 @@ async function find() {
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
     partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
     $("status").textContent = "接続しています…";
-    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; }, 20000);
+    dbg("相手のhi受信 / 役割: " + (me < other ? "offer側" : "answer側"));
+    addHistory(nm, String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", ""));
+    let sec = 0; clearInterval(rtcTick);
+    rtcTick = setInterval(() => { sec++; if (c !== ch || ready() || ended) return clearInterval(rtcTick); if (!away) $("status").textContent = `接続しています…（${sec}秒）`; }, 1000);
+    rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) { clearInterval(rtcTick); $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; } }, 30000);
     if (me < other) step(async () => {
       use(p.createDataChannel("chat"));
       await p.setLocalDescription(await p.createOffer());
@@ -271,7 +329,7 @@ async function find() {
       clearInterval(pingTimer);
       pingTimer = setInterval(() => { if (c === ch && other && !ended) send("ping"); }, 60000);
       // 相手がいた部屋に入ったのに反応がなければ、さがし直す
-      if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 10000);
+      if (found.joined && c === ch && !other) joinTimer = setTimeout(() => { if (c === ch && !other) find().catch(showError); }, 20000);
     } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && !ended) $("status").textContent = other ? "再接続しています…" : "接続できませんでした。少し待ってからもう一度試してね";
   });
 }
