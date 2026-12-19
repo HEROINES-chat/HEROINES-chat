@@ -41,9 +41,12 @@ button:disabled{opacity:.5}
 #histList p{margin:.25rem 0;padding:.4rem .7rem;border-radius:.8rem;background:var(--card);overflow-wrap:anywhere;font-size:.9rem}
 #histList small{opacity:.65;margin-left:.4rem}
 #histClear{background:var(--card);color:var(--ink);font-weight:500;font-size:.85rem;padding:.4rem}
-#repList details{background:var(--card);border-radius:.6rem;padding:.3rem .6rem;margin:.3rem 0;font-size:.85rem}
-#repList summary{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#repList pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.3rem 0;font:inherit}
+#quiz{background:var(--card);border:3px solid #ff5fa8;border-radius:.8rem;padding:.5rem .7rem;margin:.4rem 0}
+#qMsg{margin:.2rem 0;white-space:pre-wrap;font-weight:900}
+#qBox{position:relative;height:200px;border-radius:.6rem;overflow:hidden;background:#000;margin:.3rem 0}
+#qBox iframe{position:absolute;inset:0;width:100%;height:100%}
+#qCover{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);font-weight:900;text-align:center;padding:1rem}
+#chat.qz #log{height:18vh}
 #dbg{font-size:.7rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);padding:.5rem;border-radius:.6rem;max-height:40vh;overflow:auto}
 </style></head><body>
 <h1>HEROINES chat</h1>
@@ -64,8 +67,6 @@ button:disabled{opacity:.5}
 <input id="noticeText" maxlength="100" placeholder="お知らせ（空欄で非表示）">
 <label><input id="closed" type="checkbox" style="width:auto;margin-right:.4rem">メンテナンス中にする</label>
 <button type="button" id="save">お知らせ・メンテを反映</button>
-<button type="button" id="repBtn">📋 通報一覧を見る</button>
-<div id="repList"></div>
 </div>
 <details id="hist"><summary id="histSum">最近話した人</summary><div id="histList"></div><button type="button" id="histClear">履歴を消す</button></details>
 <button id="go">相手をさがす</button>
@@ -78,8 +79,16 @@ button:disabled{opacity:.5}
 <div id="bar" hidden></div>
 <div id="quote" hidden><span></span><button type="button">×</button></div>
 <div id="stamps" hidden></div>
+<div id="quiz" hidden>
+<p id="qMsg"></p>
+<div id="qBox"></div>
+<div id="qBtns"></div>
+<button type="button" id="qMain"></button>
+<button type="button" id="qClose">クイズをやめる</button>
+</div>
 <form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
 <button id="topic" type="button">🎴 お題カードを出す</button>
+<button id="quizBtn" type="button">🎵 イントロクイズ（5曲勝負）</button>
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
 <div class="row"><button id="next">終了</button><button id="report">通報・ブロック</button></div>
@@ -235,22 +244,6 @@ $("save").onclick = async () => {
   await site(); alert("反映しました");
 };
 
-$("repBtn").onclick = async () => {
-  $("repBtn").disabled = true;
-  try {
-    const rows = await rpc("list_reports", {});
-    rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-    $("repList").replaceChildren(...(rows.length ? rows.map(x => {
-      const d = document.createElement("details"), s = document.createElement("summary"), pre = document.createElement("pre");
-      const t = x.created_at ? new Date(x.created_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-      const body = String(x.body != null ? x.body : JSON.stringify(x));
-      s.textContent = (t + " " + body.replace(/\n/g, " ")).slice(0, 60);
-      pre.textContent = body; d.append(s, pre); return d;
-    }) : [Object.assign(document.createElement("p"), { textContent: "通報はまだありません" })]));
-  } catch (e) { showError(e); }
-  finally { $("repBtn").disabled = false; }
-};
-
 $("go").onclick = async () => {
   if (!$("name").value.trim()) return alert("ニックネームを入れてね");
   myId = $("xid").value.trim().replace(/^@/, "");
@@ -289,7 +282,7 @@ async function leave() {
 
 async function find() {
   markQuick(other); connAt = 0;
-  await leave();
+  await leave(); quizReset();
   dbgT = Date.now(); if (DEBUG) $("dbg").textContent = "";
   asked = ended = typing = away = false; pending = []; partner = ""; $("typing").textContent = ""; $("text").value = "";
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
@@ -355,6 +348,11 @@ async function find() {
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
   on("topic", ({ payload }) => { if (c === ch && TOPICS[payload.n]) { touch(); topicCard(payload.n, false, String(payload.i)); } });
   on("stamp", ({ payload }) => { if (c === ch && theirAdmin && STAMPS[payload.n]) { touch(); stamp(payload.n, false, String(payload.i)); } });
+  on("qinv", ({ payload }) => { if (c === ch) { touch(); quizInvite(payload.q); } });
+  on("qacc", () => { if (c === ch && qz && qz.host && qz.state === "wait") quizStart(); });
+  on("qno", () => { if (c === ch) quizEnd("相手が断りました"); });
+  on("qend", () => { if (c === ch) quizEnd("相手がクイズを終了しました"); });
+  on("qres", ({ payload }) => { if (c === ch) quizRes(payload); });
   on("away", () => {
     if (c !== ch || !other || ended) return;
     away = true; alive(); $("typing").textContent = ""; $("status").textContent = "相手は離席中です…";
@@ -408,7 +406,7 @@ async function find() {
 
 function finish() {
   markQuick(other);
-  ended = true; $("typing").textContent = ""; $("status").textContent = "相手が退室しました"; $("swap").disabled = true;
+  quizReset(); ended = true; $("typing").textContent = ""; $("status").textContent = "相手が退室しました"; $("swap").disabled = true;
 }
 
 async function showId() {
@@ -482,7 +480,150 @@ $("log").onclick = e => {
   pick = id;
 };
 
+// ===== イントロクイズ（公式YouTube埋め込み・4択・5曲・速さ勝負）=====
+const QSONGS = [{ n: "スター⭐︎まむナイズ", v: "Jq0ujIOql9k" }, { n: "初恋サマーライン♡", v: "DLZj0pWRsS8" }, { n: "To be alive", v: "zc3VTa7bJIk" }, { n: "フクキタリズム", v: "iMjN8Hyed80" }, { n: "i", v: "mHhgIN3EIPg" }];
+const QN = 5, QSHOW = 15000, QLIMIT = 20000, QPEN = 3000;
+let qz = null, yt = null, qT = [];
+const shuf = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const fmt = t => (t / 1000).toFixed(2) + "秒";
+const isI = i => Number.isInteger(i) && i >= 0 && i < QSONGS.length;
+const okQ = q => Array.isArray(q) && q.length === QN && q.every(x => x && isI(x.s) && Array.isArray(x.c) && x.c.length === 4 && x.c.every(isI) && x.c.includes(x.s) && new Set(x.c).size === 4);
+const qClear = () => { qT.forEach(clearTimeout); qT = []; };
+function qBoxReset() {
+  const p = document.createElement("div"); p.id = "qPlayer";
+  const c = document.createElement("div"); c.id = "qCover"; c.textContent = "🎵";
+  $("qBox").replaceChildren(p, c);
+}
+const ytLoad = () => new Promise((ok, ng) => {
+  if (window.YT && YT.Player) return ok();
+  const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api";
+  s.onerror = () => ng(new Error("YouTubeを読み込めませんでした"));
+  window.onYouTubeIframeAPIReady = ok; document.head.append(s);
+  setTimeout(() => ng(new Error("YouTubeを読み込めませんでした")), 15000);
+});
+function quizShow(msg, main, close) {
+  $("quiz").hidden = false; $("chat").classList.add("qz");
+  $("qMsg").textContent = msg; $("qMain").hidden = !main; $("qMain").textContent = main || "";
+  $("qClose").textContent = close || "クイズをやめる";
+}
+function quizReset() {
+  qClear(); qz = null;
+  if (yt) { try { yt.destroy(); } catch {} yt = null; }
+  qBoxReset(); $("qBtns").replaceChildren(); $("quiz").hidden = true; $("chat").classList.remove("qz");
+}
+function quizEnd(msg) { const had = qz; quizReset(); if (msg && had) add("🎵 " + msg, false); }
+const newQz = (q, host, state) => ({ q, host, state, r: 0, res: { me: [], you: [] }, tot: { me: 0, you: 0 }, w: { me: 0, you: 0 } });
+
+$("quizBtn").onclick = () => {
+  if (!other || ended || !ready() || qz) return;
+  const all = QSONGS.map((_, i) => i);
+  const q = shuf(all).map(s => ({ s, c: shuf([s, ...shuf(all.filter(i => i !== s)).slice(0, 3)]) }));
+  qz = newQz(q, true, "wait");
+  deliver("qinv", { q }); quizShow("相手の返事を待っています…", "", "やめる");
+};
+function quizInvite(q) {
+  if (!okQ(q) || ended) return;
+  if (qz && (qz.state !== "wait" || me < other)) return; // 同時に誘ったときは片方だけ採用
+  quizReset();
+  qz = newQz(q, false, "invite");
+  quizShow("🎵 相手がイントロクイズに誘っています\n（5曲・4択・正解までの速さで勝負）", "参加する", "断る");
+}
+$("qMain").onclick = () => {
+  if (!qz) return;
+  if (qz.state === "invite") { deliver("qacc", {}); return quizStart(); }
+  if (qz.state === "ready") quizPlay();
+};
+$("qClose").onclick = () => {
+  if (!qz) return;
+  if (qz.state !== "done") deliver(qz.state === "invite" ? "qno" : "qend", {});
+  quizReset();
+};
+async function quizStart() {
+  const z = qz; z.state = "init"; quizShow("準備中…", "", "クイズをやめる");
+  try {
+    await ytLoad();
+    const p = await new Promise((ok, ng) => {
+      const pl = new YT.Player("qPlayer", { width: "100%", height: 200, playerVars: { controls: 0, playsinline: 1, rel: 0, disablekb: 1, modestbranding: 1, origin: location.origin }, events: { onReady: () => ok(pl), onStateChange: qState, onError: qErr } });
+      setTimeout(() => ng(new Error("YouTubeに接続できませんでした")), 15000);
+    });
+    if (qz !== z) { try { p.destroy(); } catch {} return; }
+    yt = p; quizRound();
+  } catch (e) { quizEnd("クイズを始められませんでした"); showError(e); }
+}
+function quizRound(extra) {
+  qz.state = "ready"; $("qBtns").replaceChildren(); $("qCover").textContent = "🎵 再生ボタンを押してね";
+  quizShow((extra ? extra + "\n\n" : "") + `第${qz.r + 1}曲／${QN}`, `▶ 第${qz.r + 1}曲を再生`);
+  quizCheck();
+}
+function quizPlay() {
+  const z = qz, cur = z.q[z.r];
+  z.state = "loading"; z.pen = 0; z.bad = 0;
+  $("qMain").hidden = true; $("qCover").textContent = "🎵 読み込み中…";
+  qClear(); qT.push(setTimeout(() => { if (qz === z && z.state === "loading") qFail(); }, 12000));
+  yt.loadVideoById({ videoId: QSONGS[cur.s].v, startSeconds: 0 }); yt.playVideo();
+}
+const qFail = () => quizDone({ t: 0, ok: null }, "この曲は再生できませんでした");
+const qErr = () => { if (qz && (qz.state === "loading" || qz.state === "play")) qFail(); };
+function qState(e) {
+  const z = qz; if (!z || z.state !== "loading" || e.data !== 1) return;
+  z.state = "play"; z.t0 = performance.now(); qClear();
+  $("qCover").textContent = "🎵 イントロ再生中…";
+  $("qMsg").textContent = `第${z.r + 1}曲／${QN}　この曲は？`;
+  $("qBtns").replaceChildren(...z.q[z.r].c.map(i => { const b = button(QSONGS[i].n, () => quizAnswer(i, b)); return b; }));
+  qT.push(setTimeout(() => { try { yt.pauseVideo(); } catch {} if (qz === z && z.state === "play") $("qCover").textContent = "⏸ 音は止まりました。選んでね"; }, QSHOW));
+  qT.push(setTimeout(() => { if (qz === z && z.state === "play") quizAnswer(null); }, QLIMIT));
+}
+function quizAnswer(i, b) {
+  const z = qz; if (!z || z.state !== "play") return;
+  if (i !== null && i !== z.q[z.r].s) {
+    z.pen += QPEN; b.disabled = true;
+    $("qMsg").textContent = `第${z.r + 1}曲／${QN}　❌ ペナルティ＋${z.pen / 1000}秒`; return;
+  }
+  const ok = i !== null;
+  quizDone({ t: Math.round(ok ? performance.now() - z.t0 + z.pen : QLIMIT + z.pen), ok });
+}
+function quizDone(res, note) {
+  const z = qz; if (!z) return;
+  qClear(); try { yt.pauseVideo(); } catch {}
+  res.r = z.r; z.res.me[z.r] = res; z.state = "wait";
+  deliver("qres", res);
+  $("qBtns").replaceChildren(); $("qMain").hidden = true; $("qCover").textContent = "🎵";
+  $("qMsg").textContent = (note ? note + "\n" : "") + (res.ok ? `⏱ ${fmt(res.t)}\n` : "") + "相手を待っています…";
+  quizCheck();
+}
+function quizRes(p) {
+  const z = qz, t = Number(p.t);
+  if (!z || !Number.isInteger(p.r) || p.r < 0 || p.r >= QN || z.res.you[p.r] || !(t >= 0 && t <= 120000)) return;
+  z.res.you[p.r] = { t, ok: p.ok === true ? true : p.ok === false ? false : null, r: p.r };
+  quizCheck();
+}
+function quizCheck() {
+  const z = qz; if (!z || z.state === "done" || z.state === "invite" || z.state === "init") return;
+  const r = z.r;
+  if (!z.res.me[r] && z.res.you[r] && z.res.you[r].ok === null) { // 相手が再生できなかった曲はノーカウント
+    qClear(); try { yt.pauseVideo(); } catch {}
+    const v = { t: 0, ok: null, r }; z.res.me[r] = v; deliver("qres", v);
+  }
+  const m = z.res.me[r], y = z.res.you[r];
+  if (!m || !y) return;
+  const name = QSONGS[z.q[r].s].n; let msg;
+  if (m.ok === null || y.ok === null) msg = `「${name}」はノーカウント`;
+  else {
+    z.tot.me += m.t; z.tot.you += y.t;
+    const a = m.ok ? m.t : Infinity, b = y.ok ? y.t : Infinity;
+    const win = a < b ? "me" : b < a ? "you" : "";
+    if (win) z.w[win]++;
+    msg = `正解：${name}\n自分 ${m.ok ? fmt(m.t) : "時間切れ"} ／ 相手 ${y.ok ? fmt(y.t) : "時間切れ"}\n→ ${win === "me" ? "🎉 勝ち！" : win === "you" ? "😢 負け" : "引き分け"}`;
+  }
+  z.r++;
+  if (z.r < QN) return quizRound(msg);
+  z.state = "done"; $("qBtns").replaceChildren(); $("qCover").textContent = "🎵 おつかれさま！";
+  quizShow(`${msg}\n\n━ 結果 ━\n合計タイム 自分 ${fmt(z.tot.me)} ／ 相手 ${fmt(z.tot.you)}\n曲ごとの勝ち 自分 ${z.w.me} ／ 相手 ${z.w.you}\n` + (z.tot.me < z.tot.you ? "🏆 あなたの勝ち！" : z.tot.me > z.tot.you ? "😢 相手の勝ち" : "🤝 引き分け"), "", "閉じる");
+}
+qBoxReset();
+
 async function stop() {
+  quizReset();
   clearInterval(beatTimer); clearTimeout(idleTimer);
   await leave();
   if (me) await sb.rpc("leave_room");
