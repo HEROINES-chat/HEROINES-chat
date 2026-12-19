@@ -28,6 +28,7 @@ button:disabled{opacity:.5}
 #adminRow[hidden]~#panel,[hidden]{display:none!important}
 #stamps{display:flex;flex-wrap:wrap;gap:.3rem}
 #stamps button{width:auto;flex:1;margin:0;padding:.3rem .5rem;font-size:.8rem;background:var(--card);color:var(--ink)}
+#log p.topic{font-weight:900;background:var(--card);border:3px solid #ff5fa8;border-radius:.8rem}
 #log p.stamp{font-size:1.5rem;font-weight:900;background:var(--card);border:3px dashed #ff5fa8}
 #hist{margin:.5rem 0}
 #hist summary{cursor:pointer;font-weight:900;padding:.3rem 0}
@@ -45,7 +46,9 @@ button:disabled{opacity:.5}
 
 <section id="start">
 <input id="name" maxlength="12" placeholder="ニックネーム">
-<input id="oshi" maxlength="20" placeholder="推しグループ">
+<select id="oshi"></select>
+<input id="oshiOther" maxlength="20" placeholder="推しグループ名を入力" hidden>
+<select id="match"><option value="1">同じ推しの人を優先してさがす</option><option value="0">だれでもOK</option></select>
 <input id="xid" maxlength="16" placeholder="XのID（任意・教える押すまで非公開）" autocapitalize="off" autocorrect="off">
 <p><strong>出会い目的の利用は禁止です。</strong>ファン同士の推し語りに使ってね。</p>
 <p>本名・学校・住所・最寄り駅は書かないでね。嫌なことがあったら通報してください。通報すると直近の会話が管理人に送られます。</p>
@@ -67,6 +70,7 @@ button:disabled{opacity:.5}
 <div id="quote" hidden><span></span><button type="button">×</button></div>
 <div id="stamps" hidden></div>
 <form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
+<button id="topic" type="button">🎴 お題カードを出す</button>
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
 <div class="row"><button id="next">終了</button><button id="report">通報・ブロック</button></div>
@@ -86,6 +90,23 @@ const DEBUG = /[?&]debug/.test(location.search);
 let dbgT = Date.now();
 const dbg = m => { if (!DEBUG) return; const e = $("dbg"); e.hidden = false; e.textContent += `[${((Date.now() - dbgT) / 1000).toFixed(1)}s] ${m}\n`; e.scrollTop = 1e9; };
 const ctype = s => (/ typ (\w+)/.exec(s || "") || [])[1] || "?";
+const GROUPS = ["iLiFE!","夜光性アミューズ","のんふぃく！","GILTY x GILTY","i-COL","Ill","TENRIN","AdamLilith","ガガピエロ","CAL&RES","ポンコツコンポ","ZUTTOMOTTO","パラレルサイダー","LADYBABY","アキシブproject","chuLa","パラディーク","ナナコロビヤオキ","ドレスコード","MEGAFON","テンシンランマン","iON!","Pastel Closet","フルコース","ラストシーン","ハルカエコー","ウメコマチ","iMiN!","ヒロインズ研究生","ヒロインズ研究生大阪","NANIWA NOISE","なう♡すとれーじ","あんふぃる！","HEROINES SCHOOL"];
+const OTHER = "__other";
+(() => {
+  const sel = $("oshi"), add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); };
+  add("", "推しグループ（選んでね）");
+  GROUPS.forEach(g => add(g, g));
+  add(OTHER, "その他（自由入力）");
+  try { const v = localStorage.oshiSel || ""; if ([...sel.options].some(o => o.value === v)) sel.value = v; $("oshiOther").value = localStorage.oshiOther || ""; } catch {}
+  const sync = () => { $("oshiOther").hidden = sel.value !== OTHER; try { localStorage.oshiSel = sel.value; localStorage.oshiOther = $("oshiOther").value; } catch {} };
+  sel.onchange = sync; $("oshiOther").oninput = sync; sync();
+})();
+try { $("match").value = localStorage.match === "0" ? "0" : "1"; } catch {}
+$("match").onchange = () => { try { localStorage.match = $("match").value; } catch {} };
+const getOshi = () => $("oshi").value === OTHER ? $("oshiOther").value.trim() : $("oshi").value;
+const TOPICS = ["推しになったきっかけは？","最初に見たライブはどれ？","推しの好きなところ3つ","一番好きな曲は？","最近ハマっている曲は？","推しメンは誰？（箱推しでもOK）","初めて推しを知った日のこと覚えてる？","ライブで一番盛り上がった瞬間は？","推しグループの「これ最高」と思った衣装は？","遠征したことある？どこまで行った？","推し活で一番うれしかった出来事は？","最近見た推しの動画・配信は？","推しの意外な一面って知ってる？","カラオケで歌う推しの曲は？","ライブに持っていく定番アイテムは？","好きなMVはどれ？","推しの好きな振り付けは？","他に推してるグループはある？","推し活を始めて変わったことは？","今年一番よかったライブは？","推しのグッズで一番のお気に入りは？","対バンで気になった子はいた？","最近ライブに行った？どうだった？","推しの好きな言葉・名言は？","ライブ前にやることはある？","推しグループのここが他と違う！と思うところは？"];
+let deck = [];
+const nextTopic = () => { if (!deck.length) { deck = TOPICS.map((_, i) => i); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } } return deck.pop(); };
 let me, room, ch, other, profile, myId, asked, ended, typing = false;
 let idleTimer, beatTimer, typingTimer, goneTimer, joinTimer, pingTimer;
 let away = false, pending = [], partner = "";
@@ -212,7 +233,7 @@ $("go").onclick = async () => {
     if (await beat(false) >= LIMIT && !(await rpc("claim_admin", { pass: "" }))) return alert("今は満員です。少し待ってからもう一度試してね");
     $("adminRow").hidden = !(await rpc("claim_admin", { pass: "" }));
     await beat(true);
-    profile = { name: $("name").value.trim(), oshi: $("oshi").value.trim(), hideAdmin: !$("showAdmin").checked };
+    profile = { name: $("name").value.trim(), oshi: getOshi(), hideAdmin: !$("showAdmin").checked };
     $("start").hidden = true; $("chat").hidden = false;
     clearInterval(beatTimer);
     beatTimer = setInterval(() => beat(true).catch(() => {}), 60000);
@@ -239,7 +260,7 @@ async function find() {
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
-  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test") });
+  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test"), my_oshi: String(profile.oshi || "").slice(0, 20), prefer: $("match").value === "1" });
   room = found.id;
   dbg("部屋に入った（相手待ち=" + !found.joined + "）");
   const servers = await iceServers();
@@ -297,6 +318,7 @@ async function find() {
     if (p.remoteDescription) await p.addIceCandidate(payload); else waiting.push(payload);
   }));
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
+  on("topic", ({ payload }) => { if (c === ch && TOPICS[payload.n]) { touch(); topicCard(payload.n, false, String(payload.i)); } });
   on("stamp", ({ payload }) => { if (c === ch && theirAdmin && STAMPS[payload.n]) { touch(); stamp(payload.n, false, String(payload.i)); } });
   on("away", () => {
     if (c !== ch || !other || ended) return;
@@ -366,6 +388,12 @@ let pick = "", replyTo = "";
 const STAMPS = ["🎉 大当たり！", "💖 推し最高！", "👑 管理人参上", "🙌 わかる！", "😭 尊い…", "✨ また話そ！"];
 let theirAdmin = false;
 function stamp(n, mine, i) { add(STAMPS[n], mine, i); $("log").lastChild.classList.add("stamp"); }
+function topicCard(n, mine, i) { add("🎴 お題：" + TOPICS[n], mine, i); $("log").lastChild.classList.add("topic"); }
+$("topic").onclick = () => {
+  if (!other || ended || !ready()) return;
+  const n = nextTopic(), i = Math.random().toString(36).slice(2, 10);
+  deliver("topic", { n, i }); topicCard(n, true, i);
+};
 const find1 = id => [...$("log").children].find(p => id && p.dataset.id === id);
 
 function add(text, mine, id, q) {
