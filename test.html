@@ -46,7 +46,12 @@ button:disabled{opacity:.5}
 #qBox{position:relative;height:200px;border-radius:.6rem;overflow:hidden;background:#000;margin:.3rem 0}
 #qBox iframe{position:absolute;inset:0;width:100%;height:100%}
 #qCover{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);font-weight:900;text-align:center;padding:1rem}
+#quiz[data-s=pick] #qBox,#quiz[data-s=invite] #qBox,#quiz[data-s=inviting] #qBox,#quiz[data-s=done] #qBox{display:none}
 #chat.qz #log{height:18vh}
+#sBox{margin:.3rem 0}
+#sBox summary{cursor:pointer;font-weight:900;padding:.3rem 0}
+#sList{max-height:14rem;overflow-y:auto}
+#sList p{margin:.25rem 0;padding:.3rem .6rem;border-radius:.8rem;background:var(--card);font-size:.85rem;overflow-wrap:anywhere}
 #dbg{font-size:.7rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);padding:.5rem;border-radius:.6rem;max-height:40vh;overflow:auto}
 </style></head><body>
 <h1>HEROINES chat</h1>
@@ -67,6 +72,11 @@ button:disabled{opacity:.5}
 <input id="noticeText" maxlength="100" placeholder="お知らせ（空欄で非表示）">
 <label><input id="closed" type="checkbox" style="width:auto;margin-right:.4rem">メンテナンス中にする</label>
 <button type="button" id="save">お知らせ・メンテを反映</button>
+<select id="sGrp"></select>
+<input id="sTitle" maxlength="60" placeholder="クイズの曲名">
+<input id="sUrl" placeholder="YouTubeのURL" autocapitalize="off" autocorrect="off">
+<button type="button" id="sAdd">🎵 クイズの曲を追加</button>
+<details id="sBox"><summary id="sSum">登録済みの曲</summary><div id="sList"></div></details>
 </div>
 <details id="hist"><summary id="histSum">最近話した人</summary><div id="histList"></div><button type="button" id="histClear">履歴を消す</button></details>
 <button id="go">相手をさがす</button>
@@ -81,6 +91,7 @@ button:disabled{opacity:.5}
 <div id="stamps" hidden></div>
 <div id="quiz" hidden>
 <p id="qMsg"></p>
+<select id="qGroup" hidden></select>
 <div id="qBox"></div>
 <div id="qBtns"></div>
 <button type="button" id="qMain"></button>
@@ -88,7 +99,7 @@ button:disabled{opacity:.5}
 </div>
 <form id="form" class="row"><input id="text" maxlength="200" placeholder="メッセージ" autocomplete="off"><button style="width:6rem">送る</button></form>
 <button id="topic" type="button">🎴 お題カードを出す</button>
-<button id="quizBtn" type="button">🎵 イントロクイズ（5曲勝負）</button>
+<button id="quizBtn" type="button">🎵 イントロクイズ</button>
 <button id="swap">XのIDを教える</button>
 <button id="skip">次の相手へ</button>
 <div class="row"><button id="next">終了</button><button id="report">通報・ブロック</button></div>
@@ -348,8 +359,8 @@ async function find() {
   c.on("broadcast", { event: "bye" }, () => c === ch && finish());
   on("topic", ({ payload }) => { if (c === ch && TOPICS[payload.n]) { touch(); topicCard(payload.n, false, String(payload.i)); } });
   on("stamp", ({ payload }) => { if (c === ch && theirAdmin && STAMPS[payload.n]) { touch(); stamp(payload.n, false, String(payload.i)); } });
-  on("qinv", ({ payload }) => { if (c === ch) { touch(); quizInvite(payload.q); } });
-  on("qacc", () => { if (c === ch && qz && qz.host && qz.state === "wait") quizStart(); });
+  on("qinv", ({ payload }) => { if (c === ch) { touch(); quizInvite(payload).catch(() => {}); } });
+  on("qacc", () => { if (c === ch && qz && qz.host && qz.state === "inviting") quizStart(); });
   on("qno", () => { if (c === ch) quizEnd("相手が断りました"); });
   on("qend", () => { if (c === ch) quizEnd("相手がクイズを終了しました"); });
   on("qres", ({ payload }) => { if (c === ch) quizRes(payload); });
@@ -480,15 +491,25 @@ $("log").onclick = e => {
   pick = id;
 };
 
-// ===== イントロクイズ（公式YouTube埋め込み・4択・5曲・速さ勝負）=====
-const QSONGS = [{ n: "GRWMew", v: "SCyLCUOT9DA" }, { n: "Star*Rise", v: "VDPuwdDPqNA" }, { n: "まほうのむこう", v: "1Rs3Pr6m96g" }, { n: "愛情 Get more ディソナンス", v: "tAYqZE_7UxY" }, { n: "MY HERO", v: "EDgw-CTm2a4" }];
-const QN = 5, QSHOW = 15000, QLIMIT = 20000, QPEN = 3000;
-let qz = null, yt = null, qT = [];
+// ===== イントロクイズ（公式YouTube埋め込み・4択・速さ勝負・曲はSupabaseのsongs表）=====
+const QMAX = 5, QSHOW = 15000, QLIMIT = 20000, QPEN = 3000;
+let qz = null, yt = null, qT = [], songsCache = null, songsAt = 0;
 const shuf = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const fmt = t => (t / 1000).toFixed(2) + "秒";
-const isI = i => Number.isInteger(i) && i >= 0 && i < QSONGS.length;
-const okQ = q => Array.isArray(q) && q.length === QN && q.every(x => x && isI(x.s) && Array.isArray(x.c) && x.c.length === 4 && x.c.every(isI) && x.c.includes(x.s) && new Set(x.c).size === 4);
+const isI = (i, n) => Number.isInteger(i) && i >= 0 && i < n;
+const okQ = (q, n) => Array.isArray(q) && q.length >= 1 && q.length <= QMAX && q.every(x => x && isI(x.s, n) && Array.isArray(x.c) && x.c.length === 4 && x.c.every(i => isI(i, n)) && x.c.includes(x.s) && new Set(x.c).size === 4);
 const qClear = () => { qT.forEach(clearTimeout); qT = []; };
+async function loadSongs(force) {
+  if (!force && songsCache && Date.now() - songsAt < 60000) return songsCache;
+  const { data, error } = await sb.from("songs").select("grp,title,vid").order("id");
+  if (error) throw error;
+  songsAt = Date.now(); return songsCache = data || [];
+}
+function groupsOf(list) {
+  const m = new Map(); list.forEach(s => m.set(s.grp, (m.get(s.grp) || 0) + 1));
+  const k = g => GROUPS.includes(g) ? GROUPS.indexOf(g) : 999;
+  return [...m].filter(([, n]) => n >= 4).sort((a, b) => k(a[0]) - k(b[0]));
+}
 function qBoxReset() {
   const p = document.createElement("div"); p.id = "qPlayer";
   const c = document.createElement("div"); c.id = "qCover"; c.textContent = "🎵";
@@ -502,40 +523,65 @@ const ytLoad = () => new Promise((ok, ng) => {
   setTimeout(() => ng(new Error("YouTubeを読み込めませんでした")), 15000);
 });
 function quizShow(msg, main, close) {
-  $("quiz").hidden = false; $("chat").classList.add("qz");
+  $("quiz").hidden = false; $("chat").classList.add("qz"); $("quiz").dataset.s = qz ? qz.state : "";
+  $("qGroup").hidden = true;
   $("qMsg").textContent = msg; $("qMain").hidden = !main; $("qMain").textContent = main || "";
   $("qClose").textContent = close || "クイズをやめる";
 }
 function quizReset() {
   qClear(); qz = null;
   if (yt) { try { yt.destroy(); } catch {} yt = null; }
-  qBoxReset(); $("qBtns").replaceChildren(); $("quiz").hidden = true; $("chat").classList.remove("qz");
+  qBoxReset(); $("qBtns").replaceChildren(); $("qGroup").hidden = true; $("quiz").hidden = true; $("chat").classList.remove("qz");
 }
 function quizEnd(msg) { const had = qz; quizReset(); if (msg && had) add("🎵 " + msg, false); }
-const newQz = (q, host, state) => ({ q, host, state, r: 0, res: { me: [], you: [] }, tot: { me: 0, you: 0 }, w: { me: 0, you: 0 } });
+const newQz = (q, host, state, songs) => ({ q, host, state, songs, r: 0, res: { me: [], you: [] }, tot: { me: 0, you: 0 }, w: { me: 0, you: 0 } });
 
-$("quizBtn").onclick = () => {
+$("quizBtn").onclick = async () => {
   if (!other || ended || !ready() || qz) return;
-  const all = QSONGS.map((_, i) => i);
-  const q = shuf(all).map(s => ({ s, c: shuf([s, ...shuf(all.filter(i => i !== s)).slice(0, 3)]) }));
-  qz = newQz(q, true, "wait");
-  deliver("qinv", { q }); quizShow("相手の返事を待っています…", "", "やめる");
+  $("quizBtn").disabled = true;
+  try {
+    const gs = groupsOf(await loadSongs(true));
+    if (!gs.length) return alert("クイズ用の曲がまだありません");
+    if (!other || ended || qz) return;
+    qz = newQz([], true, "pick", []);
+    $("qGroup").replaceChildren(...gs.map(([g, n]) => { const o = document.createElement("option"); o.value = g; o.textContent = `${g}（${n}曲）`; return o; }));
+    quizShow("どのグループで遊ぶ？", "この内容で誘う", "やめる"); $("qGroup").hidden = false;
+  } catch (e) { showError(e); }
+  finally { $("quizBtn").disabled = false; }
 };
-function quizInvite(q) {
-  if (!okQ(q) || ended) return;
-  if (qz && (qz.state !== "wait" || me < other)) return; // 同時に誘ったときは片方だけ採用
-  quizReset();
-  qz = newQz(q, false, "invite");
-  quizShow("🎵 相手がイントロクイズに誘っています\n（5曲・4択・正解までの速さで勝負）", "参加する", "断る");
+function quizOffer() {
+  const pool = (songsCache || []).filter(s => s.grp === $("qGroup").value);
+  if (pool.length < 4) return alert("このグループは曲が足りません");
+  const songs = shuf(pool).slice(0, 30), idx = songs.map((_, i) => i);
+  const q = shuf(idx).slice(0, QMAX).map(s => ({ s, c: shuf([s, ...shuf(idx.filter(i => i !== s)).slice(0, 3)]) }));
+  qz = newQz(q, true, "inviting", songs);
+  deliver("qinv", { v: songs.map(s => s.vid), q }); quizShow("相手の返事を待っています…", "", "やめる");
+}
+async function quizInvite(p) {
+  if (ended || !p || !Array.isArray(p.v) || p.v.length < 4 || p.v.length > 30) return;
+  const busy = () => qz && !(qz.state === "pick" || (qz.state === "inviting" && me > other));
+  if (busy()) return; // 同時に誘ったときは片方だけ採用
+  let songs;
+  try {
+    let list = await loadSongs();
+    if (!p.v.every(v => list.some(s => s.vid === v))) list = await loadSongs(true);
+    songs = p.v.map(v => list.find(s => s.vid === v));
+  } catch { return deliver("qno", {}); }
+  if (songs.some(x => !x) || !okQ(p.q, songs.length)) return deliver("qno", {});
+  if (ended || busy()) return;
+  quizReset(); qz = newQz(p.q, false, "invite", songs);
+  quizShow(`🎵 相手がイントロクイズに誘っています\nグループ：${songs[0].grp}\n（${p.q.length}曲・4択・正解までの速さで勝負）`, "参加する", "断る");
 }
 $("qMain").onclick = () => {
   if (!qz) return;
+  if (qz.state === "pick") return quizOffer();
   if (qz.state === "invite") { deliver("qacc", {}); return quizStart(); }
   if (qz.state === "ready") quizPlay();
 };
 $("qClose").onclick = () => {
   if (!qz) return;
-  if (qz.state !== "done") deliver(qz.state === "invite" ? "qno" : "qend", {});
+  if (qz.state === "invite") deliver("qno", {});
+  else if (qz.state !== "done" && qz.state !== "pick") deliver("qend", {});
   quizReset();
 };
 async function quizStart() {
@@ -552,15 +598,15 @@ async function quizStart() {
 }
 function quizRound(extra) {
   qz.state = "ready"; $("qBtns").replaceChildren(); $("qCover").textContent = "🎵 再生ボタンを押してね";
-  quizShow((extra ? extra + "\n\n" : "") + `第${qz.r + 1}曲／${QN}`, `▶ 第${qz.r + 1}曲を再生`);
+  quizShow((extra ? extra + "\n\n" : "") + `第${qz.r + 1}曲／${qz.q.length}`, `▶ 第${qz.r + 1}曲を再生`);
   quizCheck();
 }
 function quizPlay() {
   const z = qz, cur = z.q[z.r];
-  z.state = "loading"; z.pen = 0; z.bad = 0;
+  z.state = "loading"; z.pen = 0;
   $("qMain").hidden = true; $("qCover").textContent = "🎵 読み込み中…";
   qClear(); qT.push(setTimeout(() => { if (qz === z && z.state === "loading") qFail(); }, 12000));
-  yt.loadVideoById({ videoId: QSONGS[cur.s].v, startSeconds: 0 }); yt.playVideo();
+  yt.loadVideoById({ videoId: z.songs[cur.s].vid, startSeconds: 0 }); yt.playVideo();
 }
 const qFail = () => quizDone({ t: 0, ok: null }, "この曲は再生できませんでした");
 const qErr = () => { if (qz && (qz.state === "loading" || qz.state === "play")) qFail(); };
@@ -568,8 +614,8 @@ function qState(e) {
   const z = qz; if (!z || z.state !== "loading" || e.data !== 1) return;
   z.state = "play"; z.t0 = performance.now(); qClear();
   $("qCover").textContent = "🎵 イントロ再生中…";
-  $("qMsg").textContent = `第${z.r + 1}曲／${QN}　この曲は？`;
-  $("qBtns").replaceChildren(...z.q[z.r].c.map(i => { const b = button(QSONGS[i].n, () => quizAnswer(i, b)); return b; }));
+  $("qMsg").textContent = `第${z.r + 1}曲／${z.q.length}　この曲は？`;
+  $("qBtns").replaceChildren(...z.q[z.r].c.map(i => { const b = button(z.songs[i].title, () => quizAnswer(i, b)); return b; }));
   qT.push(setTimeout(() => { try { yt.pauseVideo(); } catch {} if (qz === z && z.state === "play") $("qCover").textContent = "⏸ 音は止まりました。選んでね"; }, QSHOW));
   qT.push(setTimeout(() => { if (qz === z && z.state === "play") quizAnswer(null); }, QLIMIT));
 }
@@ -577,7 +623,7 @@ function quizAnswer(i, b) {
   const z = qz; if (!z || z.state !== "play") return;
   if (i !== null && i !== z.q[z.r].s) {
     z.pen += QPEN; b.disabled = true;
-    $("qMsg").textContent = `第${z.r + 1}曲／${QN}　❌ ペナルティ＋${z.pen / 1000}秒`; return;
+    $("qMsg").textContent = `第${z.r + 1}曲／${z.q.length}　❌ ペナルティ＋${z.pen / 1000}秒`; return;
   }
   const ok = i !== null;
   quizDone({ t: Math.round(ok ? performance.now() - z.t0 + z.pen : QLIMIT + z.pen), ok });
@@ -593,12 +639,12 @@ function quizDone(res, note) {
 }
 function quizRes(p) {
   const z = qz, t = Number(p.t);
-  if (!z || !Number.isInteger(p.r) || p.r < 0 || p.r >= QN || z.res.you[p.r] || !(t >= 0 && t <= 120000)) return;
+  if (!z || !Number.isInteger(p.r) || p.r < 0 || p.r >= z.q.length || z.res.you[p.r] || !(t >= 0 && t <= 120000)) return;
   z.res.you[p.r] = { t, ok: p.ok === true ? true : p.ok === false ? false : null, r: p.r };
   quizCheck();
 }
 function quizCheck() {
-  const z = qz; if (!z || z.state === "done" || z.state === "invite" || z.state === "init") return;
+  const z = qz; if (!z || ["done", "invite", "init", "pick", "inviting"].includes(z.state)) return;
   const r = z.r;
   if (!z.res.me[r] && z.res.you[r] && z.res.you[r].ok === null) { // 相手が再生できなかった曲はノーカウント
     qClear(); try { yt.pauseVideo(); } catch {}
@@ -606,7 +652,7 @@ function quizCheck() {
   }
   const m = z.res.me[r], y = z.res.you[r];
   if (!m || !y) return;
-  const name = QSONGS[z.q[r].s].n; let msg;
+  const name = z.songs[z.q[r].s].title; let msg;
   if (m.ok === null || y.ok === null) msg = `「${name}」はノーカウント`;
   else {
     z.tot.me += m.t; z.tot.you += y.t;
@@ -616,11 +662,39 @@ function quizCheck() {
     msg = `正解：${name}\n自分 ${m.ok ? fmt(m.t) : "時間切れ"} ／ 相手 ${y.ok ? fmt(y.t) : "時間切れ"}\n→ ${win === "me" ? "🎉 勝ち！" : win === "you" ? "😢 負け" : "引き分け"}`;
   }
   z.r++;
-  if (z.r < QN) return quizRound(msg);
+  if (z.r < z.q.length) return quizRound(msg);
   z.state = "done"; $("qBtns").replaceChildren(); $("qCover").textContent = "🎵 おつかれさま！";
   quizShow(`${msg}\n\n━ 結果 ━\n合計タイム 自分 ${fmt(z.tot.me)} ／ 相手 ${fmt(z.tot.you)}\n曲ごとの勝ち 自分 ${z.w.me} ／ 相手 ${z.w.you}\n` + (z.tot.me < z.tot.you ? "🏆 あなたの勝ち！" : z.tot.me > z.tot.you ? "😢 相手の勝ち" : "🤝 引き分け"), "", "閉じる");
 }
 qBoxReset();
+
+// ===== 管理人：クイズの曲を追加・削除 =====
+const ytId = u => { const m = /(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/.exec(u); return m && m[1]; };
+$("sGrp").replaceChildren(...GROUPS.map(g => { const o = document.createElement("option"); o.value = o.textContent = g; return o; }));
+$("sAdd").onclick = async () => {
+  const v = ytId($("sUrl").value.trim()), t = $("sTitle").value.trim();
+  if (!t) return alert("曲名を入れてね");
+  if (!v) return alert("YouTubeのURLが読み取れません");
+  $("sAdd").disabled = true;
+  try {
+    await rpc("add_song", { g: $("sGrp").value, t, v });
+    $("sTitle").value = $("sUrl").value = ""; await songList(); alert("追加しました");
+  } catch (e) { showError(e); }
+  finally { $("sAdd").disabled = false; }
+};
+async function songList() {
+  const list = await loadSongs(true);
+  $("sSum").textContent = `登録済みの曲（${list.length}曲）`;
+  $("sList").replaceChildren(...list.map(s => {
+    const p = document.createElement("p"); p.textContent = `${s.grp}｜${s.title} `;
+    const b = button("削除", async () => {
+      if (!confirm(`「${s.title}」を削除しますか？`)) return;
+      try { await rpc("delete_song", { v: s.vid }); await songList(); } catch (e) { showError(e); }
+    });
+    b.style.cssText = "width:auto;margin:0;padding:.1rem .6rem"; p.append(b); return p;
+  }));
+}
+$("sBox").ontoggle = () => { if ($("sBox").open) songList().catch(showError); };
 
 async function stop() {
   quizReset();
