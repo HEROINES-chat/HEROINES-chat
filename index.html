@@ -30,6 +30,11 @@ button:disabled{opacity:.5}
 #stamps button{width:auto;flex:1;margin:0;padding:.3rem .5rem;font-size:.8rem;background:var(--card);color:var(--ink)}
 #log p.topic{font-weight:900;background:var(--card);border:3px solid #ff5fa8;border-radius:.8rem}
 #log p.stamp{font-size:1.5rem;font-weight:900;background:var(--card);border:3px dashed #ff5fa8}
+#oshiBox{margin:.3rem 0;padding:.5rem .7rem;border:1px solid var(--go);border-radius:.8rem;background:var(--card)}
+#oshiSum{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#oshiList{max-height:14rem;overflow-y:auto;margin-top:.4rem}
+#oshiList label{display:flex;align-items:center;gap:.5rem;padding:.25rem 0}
+#oshiList input{width:auto;margin:0}
 #hist{margin:.5rem 0}
 #hist summary{cursor:pointer;font-weight:900;padding:.3rem 0}
 #histList{max-height:14rem;overflow-y:auto}
@@ -46,8 +51,7 @@ button:disabled{opacity:.5}
 
 <section id="start">
 <input id="name" maxlength="12" placeholder="ニックネーム">
-<select id="oshi"></select>
-<input id="oshiOther" maxlength="20" placeholder="推しグループ名を入力" hidden>
+<details id="oshiBox"><summary id="oshiSum"></summary><div id="oshiList"></div><input id="oshiOther" maxlength="20" placeholder="その他のグループ名を入力" hidden></details>
 <select id="match"><option value="1">同じ推しの人を優先してさがす</option><option value="0">だれでもOK</option></select>
 <input id="xid" maxlength="16" placeholder="XのID（任意・教える押すまで非公開）" autocapitalize="off" autocorrect="off">
 <p><strong>出会い目的の利用は禁止です。</strong>ファン同士の推し語りに使ってね。</p>
@@ -92,18 +96,28 @@ const dbg = m => { if (!DEBUG) return; const e = $("dbg"); e.hidden = false; e.t
 const ctype = s => (/ typ (\w+)/.exec(s || "") || [])[1] || "?";
 const GROUPS = ["iLiFE!","夜光性アミューズ","のんふぃく！","GILTY x GILTY","i-COL","Ill","TENRIN","AdamLilith","ガガピエロ","CAL&RES","ポンコツコンポ","ZUTTOMOTTO","パラレルサイダー","LADYBABY","アキシブproject","chuLa","パラディーク","ナナコロビヤオキ","ドレスコード","MEGAFON","テンシンランマン","iON!","Pastel Closet","フルコース","ラストシーン","ハルカエコー","ウメコマチ","iMiN!","ヒロインズ研究生","ヒロインズ研究生大阪","NANIWA NOISE","なう♡すとれーじ","あんふぃる！","HEROINES SCHOOL"];
 const OTHER = "__other";
-(() => {
-  const sel = $("oshi"), add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); };
-  add("", "推しグループ（選んでね）");
-  GROUPS.forEach(g => add(g, g));
-  add(OTHER, "その他（自由入力）");
-  try { const v = localStorage.oshiSel || ""; if ([...sel.options].some(o => o.value === v)) sel.value = v; $("oshiOther").value = localStorage.oshiOther || ""; } catch {}
-  const sync = () => { $("oshiOther").hidden = sel.value !== OTHER; try { localStorage.oshiSel = sel.value; localStorage.oshiOther = $("oshiOther").value; } catch {} };
-  sel.onchange = sync; $("oshiOther").oninput = sync; sync();
-})();
-try { $("match").value = localStorage.match === "0" ? "0" : "1"; } catch {}
-$("match").onchange = () => { try { localStorage.match = $("match").value; } catch {} };
-const getOshi = () => $("oshi").value === OTHER ? $("oshiOther").value.trim() : $("oshi").value;
+const OSHI_MAX = 5, OSHI_HINT = "推しグループ（複数OK・5つまで）";
+const clean = v => String(v || "").replace(/[|、]/g, "").trim();
+const oshiSel = new Set();
+try { const v = JSON.parse(localStorage.oshiSel || "[]"); if (Array.isArray(v)) v.filter(x => GROUPS.includes(x) || x === OTHER).slice(0, OSHI_MAX).forEach(x => oshiSel.add(x)); $("oshiOther").value = localStorage.oshiOther || ""; } catch {}
+const getOshiList = () => GROUPS.filter(g => oshiSel.has(g)).concat(oshiSel.has(OTHER) && clean($("oshiOther").value) ? [clean($("oshiOther").value)] : []);
+const getOshi = () => getOshiList().join("|");
+const oshiText = v => String(v || "ひみつ").split("|").slice(0, OSHI_MAX).join("、").slice(0, 80).replaceAll("管理人", "");
+function oshiSync() {
+  $("oshiOther").hidden = !oshiSel.has(OTHER);
+  const l = getOshiList(); $("oshiSum").textContent = l.length ? "推し：" + l.join("、") : OSHI_HINT;
+  try { localStorage.oshiSel = JSON.stringify([...oshiSel]); localStorage.oshiOther = $("oshiOther").value; } catch {}
+}
+$("oshiList").replaceChildren(...GROUPS.concat(OTHER).map(g => {
+  const l = document.createElement("label"), c = document.createElement("input");
+  c.type = "checkbox"; c.checked = oshiSel.has(g);
+  c.onchange = () => {
+    if (c.checked && oshiSel.size >= OSHI_MAX) { c.checked = false; return alert("推しグループは" + OSHI_MAX + "つまで選べます"); }
+    c.checked ? oshiSel.add(g) : oshiSel.delete(g); oshiSync();
+  };
+  l.append(c, g === OTHER ? "その他（自由入力）" : g); return l;
+}));
+$("oshiOther").oninput = oshiSync; oshiSync();
 const TOPICS = ["推しになったきっかけは？","最初に見たライブはどれ？","推しの好きなところ3つ","一番好きな曲は？","最近ハマっている曲は？","推しメンは誰？（箱推しでもOK）","初めて推しを知った日のこと覚えてる？","ライブで一番盛り上がった瞬間は？","推しグループの「これ最高」と思った衣装は？","遠征したことある？どこまで行った？","推し活で一番うれしかった出来事は？","最近見た推しの動画・配信は？","推しの意外な一面って知ってる？","カラオケで歌う推しの曲は？","ライブに持っていく定番アイテムは？","好きなMVはどれ？","推しの好きな振り付けは？","他に推してるグループはある？","推し活を始めて変わったことは？","今年一番よかったライブは？","推しのグッズで一番のお気に入りは？","対バンで気になった子はいた？","最近ライブに行った？どうだった？","推しの好きな言葉・名言は？","ライブ前にやることはある？","推しグループのここが他と違う！と思うところは？"];
 let deck = [];
 const nextTopic = () => { if (!deck.length) { deck = TOPICS.map((_, i) => i); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } } return deck.pop(); };
@@ -143,7 +157,7 @@ function renderHistory() {
   const h = history(), box = $("histList");
   box.replaceChildren(...h.map(x => {
     const p = document.createElement("p"), d = new Date(x.t), s = document.createElement("small");
-    p.textContent = `${String(x.n).slice(0, 12)}さん（推し：${String(x.o).slice(0, 20)}）`;
+    p.textContent = `${String(x.n).slice(0, 12)}さん（推し：${String(x.o).slice(0, 80)}）`;
     s.textContent = `${d.getMonth() + 1}/${d.getDate()}`;
     p.append(s); return p;
   }));
@@ -260,7 +274,7 @@ async function find() {
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
-  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test"), my_oshi: String(profile.oshi || "").slice(0, 20), prefer: $("match").value === "1" });
+  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test"), my_oshi: String(profile.oshi || "").slice(0, 200), prefer: $("match").value === "1" });
   room = found.id;
   dbg("部屋に入った（相手待ち=" + !found.joined + "）");
   const servers = await iceServers();
@@ -332,10 +346,10 @@ async function find() {
     if (other) return;
     other = o.uid; connAt = Date.now();
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
-    partner = `${nm}さん（推しグル：${String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", "")}）とつながりました`;
+    partner = `${nm}さん（推しグル：${oshiText(o.oshi)}）とつながりました`;
     $("status").textContent = "接続しています…";
     dbg("相手のhi受信 / 役割: " + (me < other ? "offer側" : "answer側"));
-    addHistory(nm, String(o.oshi || "ひみつ").slice(0, 20).replaceAll("管理人", ""));
+    addHistory(nm, oshiText(o.oshi));
     let sec = 0; clearInterval(rtcTick);
     rtcTick = setInterval(() => { sec++; if (c !== ch || ready() || ended) return clearInterval(rtcTick); if (!away) $("status").textContent = `接続しています…（${sec}秒）`; }, 1000);
     rtcTimer = setTimeout(() => { if (c === ch && !ready() && !ended) { clearInterval(rtcTick); $("status").textContent = "接続できませんでした。「次の相手へ」を押してね"; } }, 30000);
