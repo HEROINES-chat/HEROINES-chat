@@ -41,6 +41,9 @@ button:disabled{opacity:.5}
 #histList p{margin:.25rem 0;padding:.4rem .7rem;border-radius:.8rem;background:var(--card);overflow-wrap:anywhere;font-size:.9rem}
 #histList small{opacity:.65;margin-left:.4rem}
 #histClear{background:var(--card);color:var(--ink);font-weight:500;font-size:.85rem;padding:.4rem}
+#repList details{background:var(--card);border-radius:.6rem;padding:.3rem .6rem;margin:.3rem 0;font-size:.85rem}
+#repList summary{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#repList pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.3rem 0;font:inherit}
 #dbg{font-size:.7rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);padding:.5rem;border-radius:.6rem;max-height:40vh;overflow:auto}
 </style></head><body>
 <h1>HEROINES chat</h1>
@@ -61,6 +64,8 @@ button:disabled{opacity:.5}
 <input id="noticeText" maxlength="100" placeholder="お知らせ（空欄で非表示）">
 <label><input id="closed" type="checkbox" style="width:auto;margin-right:.4rem">メンテナンス中にする</label>
 <button type="button" id="save">お知らせ・メンテを反映</button>
+<button type="button" id="repBtn">📋 通報一覧を見る</button>
+<div id="repList"></div>
 </div>
 <details id="hist"><summary id="histSum">最近話した人</summary><div id="histList"></div><button type="button" id="histClear">履歴を消す</button></details>
 <button id="go">相手をさがす</button>
@@ -228,6 +233,22 @@ site(); setInterval(() => { if (!document.hidden) site(); }, 60000);
 $("save").onclick = async () => {
   await rpc("set_site", { n: $("noticeText").value.trim(), c: $("closed").checked });
   await site(); alert("反映しました");
+};
+
+$("repBtn").onclick = async () => {
+  $("repBtn").disabled = true;
+  try {
+    const rows = await rpc("list_reports", {});
+    rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    $("repList").replaceChildren(...(rows.length ? rows.map(x => {
+      const d = document.createElement("details"), s = document.createElement("summary"), pre = document.createElement("pre");
+      const t = x.created_at ? new Date(x.created_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      const body = String(x.body != null ? x.body : JSON.stringify(x));
+      s.textContent = (t + " " + body.replace(/\n/g, " ")).slice(0, 60);
+      pre.textContent = body; d.append(s, pre); return d;
+    }) : [Object.assign(document.createElement("p"), { textContent: "通報はまだありません" })]));
+  } catch (e) { showError(e); }
+  finally { $("repBtn").disabled = false; }
 };
 
 $("go").onclick = async () => {
