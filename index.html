@@ -124,13 +124,13 @@ const dbg = m => { if (!DEBUG) return; const e = $("dbg"); e.hidden = false; e.t
 const ctype = s => (/ typ (\w+)/.exec(s || "") || [])[1] || "?";
 const GROUPS = ["iLiFE!","夜光性アミューズ","のんふぃく！","GILTY x GILTY","i-COL","Ill","TENRIN","AdamLilith","ガガピエロ","CAL&RES","ポンコツコンポ","ZUTTOMOTTO","パラレルサイダー","LADYBABY","アキシブproject","chuLa","パラディーク","ナナコロビヤオキ","ドレスコード","MEGAFON","テンシンランマン","iON!","Pastel Closet","フルコース","ラストシーン","ハルカエコー","ウメコマチ","iMiN!","ヒロインズ研究生","ヒロインズ研究生大阪","NANIWA NOISE","なう♡すとれーじ","あんふぃる！","HEROINES SCHOOL"];
 const OTHER = "__other";
-const OSHI_MAX = 5, OSHI_HINT = "推しグループ（複数OK・5つまで）";
+const OSHI_MAX = Infinity, OSHI_HINT = "推しグループ（複数OK）";
 const clean = v => String(v || "").replace(/[|、]/g, "").trim();
 const oshiSel = new Set();
 try { const v = JSON.parse(localStorage.oshiSel || "[]"); if (Array.isArray(v)) v.filter(x => GROUPS.includes(x) || x === OTHER).slice(0, OSHI_MAX).forEach(x => oshiSel.add(x)); $("oshiOther").value = localStorage.oshiOther || ""; } catch {}
 const getOshiList = () => GROUPS.filter(g => oshiSel.has(g)).concat(oshiSel.has(OTHER) && clean($("oshiOther").value) ? [clean($("oshiOther").value)] : []);
 const getOshi = () => getOshiList().join("|");
-const oshiText = v => String(v || "ひみつ").split("|").slice(0, OSHI_MAX).join("、").slice(0, 80).replaceAll("管理人", "");
+const oshiText = v => { const l = String(v || "ひみつ").split("|"); return (l.length > 5 ? l.slice(0, 5).join("、") + `ほか${l.length - 5}グループ` : l.join("、")).slice(0, 100).replaceAll("管理人", ""); };
 function oshiSync() {
   $("oshiOther").hidden = !oshiSel.has(OTHER);
   const l = getOshiList(); $("oshiSum").textContent = l.length ? "推し：" + l.join("、") : OSHI_HINT;
@@ -151,7 +151,7 @@ let deck = [];
 const nextTopic = () => { if (!deck.length) { deck = TOPICS.map((_, i) => i); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } } return deck.pop(); };
 let me, room, ch, other, profile, myId, asked, ended, typing = false;
 let idleTimer, beatTimer, typingTimer, goneTimer, joinTimer, pingTimer;
-let away = false, pending = [], partner = "";
+let away = false, pending = [], partner = "", partnerAlt = "";
 try { $("xid").value = localStorage.xid || ""; } catch {}
 const blocked = () => { try { return JSON.parse(localStorage.sbBlocked || "[]"); } catch { return []; } };
 // 一瞬で終わった相手とは、しばらく当たらないようにする（30秒以内に終わったら10分間さける）
@@ -302,11 +302,11 @@ async function find() {
   markQuick(other); connAt = 0;
   await leave(); quizReset();
   dbgT = Date.now(); if (DEBUG) $("dbg").textContent = "";
-  asked = ended = typing = away = false; pending = []; partner = ""; $("typing").textContent = ""; $("text").value = "";
+  asked = ended = typing = away = false; pending = []; partner = ""; partnerAlt = ""; $("typing").textContent = ""; $("text").value = "";
   $("log").textContent = ""; pick = replyTo = ""; $("bar").hidden = $("quote").hidden = true; $("status").textContent = "相手をさがしています…";
   $("swap").disabled = true; $("swap").textContent = "XのIDを教える";
   await beat(true);
-  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test"), my_oshi: String(profile.oshi || "").slice(0, 200), prefer: $("match").value === "1" });
+  const found = await rpc("find_room", { blocked: blocked().concat(recent().map(x => x.u)), is_test: location.pathname.includes("/test"), my_oshi: String(profile.oshi || "").slice(0, 1000), prefer: $("match").value === "1" });
   room = found.id;
   dbg("部屋に入った（相手待ち=" + !found.joined + "）");
   const servers = await iceServers();
@@ -383,7 +383,10 @@ async function find() {
     if (other) return;
     other = o.uid; connAt = Date.now();
     const nm = String(o.name).slice(0, 12).replaceAll("管理人", "");
-    partner = `${nm}さん（推しグル：${oshiText(o.oshi)}）とつながりました`;
+    const many = String(o.oshi || "").split("|").length > 5, tap = many ? "（タップで全表示）" : "";
+    const fullOshi = String(o.oshi || "").split("|").join("、").replaceAll("管理人", "").slice(0, 300);
+    const mk = who => many ? `${nm}さん（${who}推しグル：${fullOshi}）とつながりました` : "";
+    partner = `${nm}さん（推しグル：${oshiText(o.oshi)}）とつながりました${tap}`; partnerAlt = mk("");
     $("status").textContent = "接続しています…";
     dbg("相手のhi受信 / 役割: " + (me < other ? "offer側" : "answer側"));
     addHistory(nm, oshiText(o.oshi));
@@ -398,7 +401,7 @@ async function find() {
     rpc("partner_is_admin", { r: room }).then(yes => {
       if (c === ch) theirAdmin = yes === true;
       if (!yes || o.hideAdmin || c !== ch || ended) return;
-      partner = `${nm}さん（管理人）とつながりました`;
+      partner = `${nm}さん（管理人／推しグル：${oshiText(o.oshi)}）とつながりました${tap}`; partnerAlt = mk("管理人／");
       if (!away && ready()) $("status").textContent = partner;
     }).catch(() => {});
     if (!myId) $("swap").textContent = "XのID未登録（最初の画面で登録）";
@@ -422,6 +425,10 @@ async function find() {
   });
 }
 
+$("status").onclick = () => {
+  const s = $("status"); if (!partnerAlt || ended) return;
+  if (s.textContent === partner) s.textContent = partnerAlt; else if (s.textContent === partnerAlt) s.textContent = partner;
+};
 function finish() {
   markQuick(other);
   quizReset(); ended = true; $("typing").textContent = ""; $("status").textContent = "相手が退室しました"; $("swap").disabled = true;
